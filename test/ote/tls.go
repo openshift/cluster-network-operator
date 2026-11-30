@@ -31,8 +31,65 @@ const (
 	APIServerOperatorTimeout  = 10 * time.Minute
 )
 
-var _ = Describe("[sig-network] TLS Profile Compliance", func() {
+var _ = Describe("[sig-network] TLS Profile Compliance", Ordered, func() {
 	t := newTLSTestContext()
+
+	var (
+		originalAPIServerTLSProfile   *configv1.TLSSecurityProfile
+		originalAPIServerTLSAdherence configv1.TLSAdherencePolicy
+		originalFeatureGateSpec       *configv1.FeatureGateSpec
+	)
+
+	BeforeAll(func(ctx context.Context) {
+		By("Capturing original cluster TLS configuration")
+
+		apiserver, err := t.configClient.ConfigV1().APIServers().Get(ctx, "cluster", metav1.GetOptions{})
+		Expect(err).NotTo(HaveOccurred(), "Failed to get APIServer for state capture")
+
+		if apiserver.Spec.TLSSecurityProfile != nil {
+			originalAPIServerTLSProfile = apiserver.Spec.TLSSecurityProfile.DeepCopy()
+		}
+		originalAPIServerTLSAdherence = apiserver.Spec.TLSAdherence
+
+		fg, err := t.configClient.ConfigV1().FeatureGates().Get(ctx, "cluster", metav1.GetOptions{})
+		Expect(err).NotTo(HaveOccurred(), "Failed to get FeatureGate for state capture")
+		originalFeatureGateSpec = fg.Spec.DeepCopy()
+
+		e2e.Logf("Original cluster state captured successfully")
+	})
+
+	AfterAll(func(ctx context.Context) {
+		By("Restoring original cluster TLS configuration")
+
+		// Capture MCP baselines before making changes
+		mcpBaselines, err := GetMCPUpdatedTimestamps(ctx, t.machineConfigClient)
+		Expect(err).NotTo(HaveOccurred(), "Failed to capture pre-restore MCP timestamps")
+
+		// Restore APIServer TLS configuration
+		t.updateAPIServerTLSConfig(ctx, originalAPIServerTLSProfile, originalAPIServerTLSAdherence)
+
+		// Restore FeatureGate configuration
+		err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			fg, err := t.configClient.ConfigV1().FeatureGates().Get(ctx, "cluster", metav1.GetOptions{})
+			if err != nil {
+				return err
+			}
+
+			fg.Spec = *originalFeatureGateSpec.DeepCopy()
+
+			_, err = t.configClient.ConfigV1().FeatureGates().Update(ctx, fg, metav1.UpdateOptions{})
+			return err
+		})
+		Expect(err).NotTo(HaveOccurred(), "Failed to restore FeatureGate configuration")
+
+		// Wait for cluster to stabilize after restoration
+		e2e.Logf("Waiting for cluster to stabilize after configuration restoration")
+		AwaitAllMCPsUpdatedSince(ctx, t.machineConfigClient, mcpBaselines, MCPRolloutCompleteTimeout)
+		t.awaitNodeStability(ctx)
+		t.awaitTLSConfigStability(ctx)
+
+		e2e.Logf("Original cluster state restored successfully")
+	})
 
 	It("should verify TLS compliance across Modern and Intermediate profiles with different adherence policies [Timeout:300m]",
 		Label("Disruptive"), func(ctx context.Context) {
@@ -196,39 +253,48 @@ func (t *TLSTestContext) configureTLSProfileWithAdherence(ctx context.Context, t
 }
 
 func (t *TLSTestContext) patchAPIServerTLSProfile(ctx context.Context, tlsProfileType configv1.TLSProfileType, tlsAdherencePolicy configv1.TLSAdherencePolicy) {
+	var tlsProfile *configv1.TLSSecurityProfile
+
+	switch tlsProfileType {
+	case configv1.TLSProfileModernType:
+		tlsProfile = &configv1.TLSSecurityProfile{
+			Type:   configv1.TLSProfileModernType,
+			Modern: &configv1.ModernTLSProfile{},
+		}
+	case configv1.TLSProfileIntermediateType:
+		tlsProfile = &configv1.TLSSecurityProfile{
+			Type:         configv1.TLSProfileIntermediateType,
+			Intermediate: &configv1.IntermediateTLSProfile{},
+		}
+	case configv1.TLSProfileOldType:
+		tlsProfile = &configv1.TLSSecurityProfile{
+			Type: configv1.TLSProfileOldType,
+			Old:  &configv1.OldTLSProfile{},
+		}
+	default:
+		Expect(fmt.Errorf("unsupported TLS profile type: %s (must be Modern, Intermediate, or Old)", tlsProfileType)).NotTo(HaveOccurred())
+		return
+	}
+
+	t.updateAPIServerTLSConfig(ctx, tlsProfile, tlsAdherencePolicy)
+}
+
+// updateAPIServerTLSConfig updates the APIServer with arbitrary TLS profile and adherence settings.
+// This is more generic than patchAPIServerTLSProfile and can handle nil profiles and custom profiles.
+func (t *TLSTestContext) updateAPIServerTLSConfig(ctx context.Context, tlsProfile *configv1.TLSSecurityProfile, tlsAdherence configv1.TLSAdherencePolicy) {
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		apiserver, err := t.configClient.ConfigV1().APIServers().Get(ctx, "cluster", metav1.GetOptions{})
 		if err != nil {
 			return err
 		}
 
-		switch tlsProfileType {
-		case configv1.TLSProfileModernType:
-			apiserver.Spec.TLSSecurityProfile = &configv1.TLSSecurityProfile{
-				Type:   configv1.TLSProfileModernType,
-				Modern: &configv1.ModernTLSProfile{},
-			}
-		case configv1.TLSProfileIntermediateType:
-			apiserver.Spec.TLSSecurityProfile = &configv1.TLSSecurityProfile{
-				Type:         configv1.TLSProfileIntermediateType,
-				Intermediate: &configv1.IntermediateTLSProfile{},
-			}
-		case configv1.TLSProfileOldType:
-			apiserver.Spec.TLSSecurityProfile = &configv1.TLSSecurityProfile{
-				Type: configv1.TLSProfileOldType,
-				Old:  &configv1.OldTLSProfile{},
-			}
-		default:
-			// Non-retryable error - return it to exit retry loop
-			return fmt.Errorf("unsupported TLS profile type: %s (must be Modern, Intermediate, or Old)", tlsProfileType)
-		}
-
-		apiserver.Spec.TLSAdherence = tlsAdherencePolicy
+		apiserver.Spec.TLSSecurityProfile = tlsProfile
+		apiserver.Spec.TLSAdherence = tlsAdherence
 
 		_, err = t.configClient.ConfigV1().APIServers().Update(ctx, apiserver, metav1.UpdateOptions{})
 		return err
 	})
-	Expect(err).NotTo(HaveOccurred(), "failed to update apiserver")
+	Expect(err).NotTo(HaveOccurred(), "failed to update APIServer TLS configuration")
 }
 
 func (t *TLSTestContext) awaitNodeStability(ctx context.Context) {
