@@ -739,8 +739,10 @@ data:
       fi
 
       # DROP: remove when older OVN-K images that require --enable-interconnect are no longer supported
+      # Probe acceptance instead of --help: the ovnkube custom help template does not list feature
+      # flags, so a --help grep false-negatives on images that still accept the flag.
       enable_interconnect_flag=
-      if /usr/bin/ovnkube --help 2>&1 | grep -q -- '--enable-interconnect'; then
+      if /usr/bin/ovnkube --enable-interconnect --help >/dev/null 2>&1; then
         enable_interconnect_flag="--enable-interconnect"
       fi
 
