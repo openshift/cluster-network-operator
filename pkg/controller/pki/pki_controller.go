@@ -213,7 +213,7 @@ func newPKI(config *netopv1.OperatorPKI, clientset *kubernetes.Clientset, certDu
 				JiraComponent: names.ClusterNetworkOperatorJiraComponent,
 			},
 			CertificateName:    "network.signer",
-			PKIProfileProvider: pkiProfileProvider,
+			PKIConfigProvider: pkiProfileProvider,
 			Validity:           10 * OneYear,
 			Refresh:            9 * OneYear,
 			Informer:           inf.Core().V1().Secrets(),
@@ -239,7 +239,7 @@ func newPKI(config *netopv1.OperatorPKI, clientset *kubernetes.Clientset, certDu
 				JiraComponent: names.ClusterNetworkOperatorJiraComponent,
 			},
 			CertificateName:    "network.peer",
-			PKIProfileProvider: pkiProfileProvider,
+			PKIConfigProvider: pkiProfileProvider,
 			Validity:           certDuration,
 			Refresh:            certDuration / 2,
 			CertCreator: &certrotation.PeerRotation{
