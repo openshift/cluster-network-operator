@@ -60,8 +60,7 @@ func TestRenderMultus(t *testing.T) {
 	g.Expect(objs).To(ContainElement(HaveKubernetesID("NetworkPolicy", "openshift-multus", "default-deny")))
 }
 
-// TestMultusServiceAccountWithoutNodeIdentity tests service account is set when node identity is disabled
-func TestMultusServiceAccountWithoutNodeIdentity(t *testing.T) {
+func TestMultusServiceAccounts(t *testing.T) {
 	g := NewGomegaWithT(t)
 
 	crd := MultusConfig.DeepCopy()
@@ -98,10 +97,12 @@ func TestMultusServiceAccountWithoutNodeIdentity(t *testing.T) {
 	daemonSet = findDaemonSet(objs, "openshift-multus", "multus")
 	g.Expect(daemonSet).NotTo(BeNil())
 
-	serviceAccount, found, err = uns.NestedString(daemonSet.Object, "spec", "template", "spec", "serviceAccountName")
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(found).To(BeTrue(), "serviceAccountName should be set when NETWORK_NODE_IDENTITY_ENABLE=true")
-	g.Expect(serviceAccount).To(Equal("multus-node-identity"), "daemonset should use multus-node-identity service account when node identity is enabled")
+	for _, field := range []string{"serviceAccountName", "serviceAccount"} {
+		value, found, err := uns.NestedString(daemonSet.Object, "spec", "template", "spec", field)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(found).To(BeTrue(), "%s must be rendered so CNO owns both fields before rollback", field)
+		g.Expect(value).To(Equal("multus-node-identity"), "%s must reference the node identity service account", field)
+	}
 
 	// Verify that multus-node-identity service account is created when node identity is enabled
 	g.Expect(objs).To(ContainElement(HaveKubernetesID("ServiceAccount", "openshift-multus", "multus-node-identity")))
