@@ -60,51 +60,46 @@ func TestRenderMultus(t *testing.T) {
 	g.Expect(objs).To(ContainElement(HaveKubernetesID("NetworkPolicy", "openshift-multus", "default-deny")))
 }
 
-// TestMultusServiceAccountWithoutNodeIdentity tests service account is set when node identity is disabled
-func TestMultusServiceAccountWithoutNodeIdentity(t *testing.T) {
-	g := NewGomegaWithT(t)
-
+func TestMultusServiceAccounts(t *testing.T) {
 	crd := MultusConfig.DeepCopy()
 	config := &crd.Spec
 	enabled := false
 	config.DisableMultiNetwork = &enabled
 	fillDefaults(config, nil)
 
-	// Test without node identity - should have service account
-	bootstrapWithoutNodeIdentity := fakeBootstrapResult()
-	bootstrapWithoutNodeIdentity.Infra.NetworkNodeIdentityEnabled = false
+	for _, tt := range []struct {
+		name                string
+		nodeIdentityEnabled bool
+		account             string
+	}{
+		{name: "node identity disabled", account: "multus"},
+		{name: "node identity enabled", nodeIdentityEnabled: true, account: "multus-node-identity"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			bootstrapResult := fakeBootstrapResult()
+			bootstrapResult.Infra.NetworkNodeIdentityEnabled = tt.nodeIdentityEnabled
 
-	objs, err := renderMultus(config, bootstrapWithoutNodeIdentity, manifestDir)
-	g.Expect(err).NotTo(HaveOccurred())
+			objs, err := renderMultus(config, bootstrapResult, manifestDir)
+			g.Expect(err).NotTo(HaveOccurred())
 
-	daemonSet := findDaemonSet(objs, "openshift-multus", "multus")
-	g.Expect(daemonSet).NotTo(BeNil())
+			daemonSet := findDaemonSet(objs, "openshift-multus", "multus")
+			g.Expect(daemonSet).NotTo(BeNil())
+			for _, field := range []string{"serviceAccountName", "serviceAccount"} {
+				value, found, err := uns.NestedString(daemonSet.Object, "spec", "template", "spec", field)
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(found).To(BeTrue(), "%s must be rendered so CNO owns both fields before rollback", field)
+				g.Expect(value).To(Equal(tt.account), "%s must reference the selected ServiceAccount", field)
+			}
 
-	serviceAccount, found, err := uns.NestedString(daemonSet.Object, "spec", "template", "spec", "serviceAccountName")
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(found).To(BeTrue())
-	g.Expect(serviceAccount).To(Equal("multus"))
-
-	// Verify that multus-node-identity service account is NOT created when node identity is disabled
-	g.Expect(objs).NotTo(ContainElement(HaveKubernetesID("ServiceAccount", "openshift-multus", "multus-node-identity")))
-
-	// Test with node identity - should use multus-node-identity service account
-	bootstrapWithNodeIdentity := fakeBootstrapResult()
-	bootstrapWithNodeIdentity.Infra.NetworkNodeIdentityEnabled = true
-
-	objs, err = renderMultus(config, bootstrapWithNodeIdentity, manifestDir)
-	g.Expect(err).NotTo(HaveOccurred())
-
-	daemonSet = findDaemonSet(objs, "openshift-multus", "multus")
-	g.Expect(daemonSet).NotTo(BeNil())
-
-	serviceAccount, found, err = uns.NestedString(daemonSet.Object, "spec", "template", "spec", "serviceAccountName")
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(found).To(BeTrue(), "serviceAccountName should be set when NETWORK_NODE_IDENTITY_ENABLE=true")
-	g.Expect(serviceAccount).To(Equal("multus-node-identity"), "daemonset should use multus-node-identity service account when node identity is enabled")
-
-	// Verify that multus-node-identity service account is created when node identity is enabled
-	g.Expect(objs).To(ContainElement(HaveKubernetesID("ServiceAccount", "openshift-multus", "multus-node-identity")))
+			nodeIdentityAccount := ContainElement(HaveKubernetesID("ServiceAccount", "openshift-multus", "multus-node-identity"))
+			if tt.nodeIdentityEnabled {
+				g.Expect(objs).To(nodeIdentityAccount)
+			} else {
+				g.Expect(objs).NotTo(nodeIdentityAccount)
+			}
+		})
+	}
 }
 
 func findDaemonSet(objs []*uns.Unstructured, namespace, name string) *uns.Unstructured {
