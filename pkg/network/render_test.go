@@ -567,6 +567,16 @@ func Test_renderNetworkDiagnostics(t *testing.T) {
 		})
 	}
 
+	t.Run("target owns both ServiceAccount fields", func(t *testing.T) {
+		g := NewWithT(t)
+		objs, err := renderNetworkDiagnostics(&operv1.NetworkSpec{}, &configv1.NetworkSpec{}, fakeBootstrapResult(), manifestDir)
+		g.Expect(err).NotTo(HaveOccurred())
+
+		daemonSet := mustFindRenderedObj[*appsv1.DaemonSet](t, objs, "DaemonSet", "network-check-target")
+		g.Expect(daemonSet.Spec.Template.Spec.ServiceAccountName).To(Equal("network-check-target"))
+		g.Expect(daemonSet.Spec.Template.Spec).To(HaveField("DeprecatedServiceAccount", Equal("network-check-target")))
+	})
+
 	// Test TLS args rendering for network-check-source
 	t.Run("TLS args rendering", func(t *testing.T) {
 		testTLSArgRendering(t, "network-check-source", "", "", func(t *testing.T, tlsProfile bootstrap.TLSProfile) string {
