@@ -148,7 +148,7 @@ func RunOperator(ctx context.Context, controllerConfig *controllercmd.Controller
 	// Set up PKI profile provider if ConfigurablePKI is enabled.
 	// Register the PKI informer on the existing configInformers factory
 	// (already started above) and wait for cache sync.
-	var pkiProfileProvider pkipkg.PKIProfileProvider
+	var pkiProfileProvider pkipkg.ConfigProvider
 	if featureGates.Enabled(features.FeatureGateConfigurablePKI) {
 		configInformers.Config().V1alpha1().PKIs().Informer()
 		configInformers.Start(wait.NeverStop)
@@ -159,7 +159,7 @@ func RunOperator(ctx context.Context, controllerConfig *controllercmd.Controller
 				return fmt.Errorf("timed out waiting for config informer sync for %v", t)
 			}
 		}
-		pkiProfileProvider = pkipkg.NewClusterPKIProfileProvider(
+		pkiProfileProvider = pkipkg.NewClusterConfigProvider(
 			configInformers.Config().V1alpha1().PKIs().Lister(),
 		)
 	}
