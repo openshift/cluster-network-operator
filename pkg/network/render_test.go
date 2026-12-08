@@ -729,6 +729,20 @@ func Test_renderFRRStatusCleanerStrategy(t *testing.T) {
 }
 
 func Test_renderNetworkingConsolePlugin(t *testing.T) {
+	t.Run("owns both ServiceAccount fields", func(t *testing.T) {
+		g := NewWithT(t)
+		t.Setenv("NETWORKING_CONSOLE_PLUGIN_IMAGE", "test-networking-console-plugin:latest")
+		bootstrapResult := fakeBootstrapResult()
+		bootstrapResult.Infra.ConsolePluginCRDExists = true
+
+		objs, err := renderNetworkingConsolePlugin(manifestDir, bootstrapResult)
+		g.Expect(err).NotTo(HaveOccurred())
+
+		deployment := mustFindRenderedObj[*appsv1.Deployment](t, objs, "Deployment", "networking-console-plugin")
+		g.Expect(deployment.Spec.Template.Spec.ServiceAccountName).To(Equal("networking-console-plugin"))
+		g.Expect(deployment.Spec.Template.Spec).To(HaveField("DeprecatedServiceAccount", Equal("networking-console-plugin")))
+	})
+
 	renderAndFindNginxConfig := func(t *testing.T, tlsProfile bootstrap.TLSProfile) string {
 		g := NewWithT(t)
 		t.Setenv("NETWORKING_CONSOLE_PLUGIN_IMAGE", "quay.io/openshift/networking-console-plugin:latest")
