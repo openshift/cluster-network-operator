@@ -63,6 +63,8 @@ spec:
           valueFrom:
             fieldRef:
               fieldPath: spec.nodeName
+      # Set the canonical field to replace an existing name and retain ownership of the alias.
+      serviceAccountName: network-check-target
       serviceAccount: network-check-target
       terminationGracePeriodSeconds: 10
       {{ if .NetworkCheckTargetNodeSelector }}
