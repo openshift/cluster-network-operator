@@ -97,3 +97,36 @@ func TestProbeMTU(t *testing.T) {
 		})
 	}
 }
+
+func TestProbeMTU_StaleJobCleanup(t *testing.T) {
+	// Verifies cleanup defer is registered before deployment attempt.
+	// When deployment fails due to Job immutability, cleanup will execute
+	// on function exit, allowing self-healing on next reconcile.
+	r := &ReconcileOperConfig{
+		client: &fakeCNOClient{
+			clusterClient: &fakeClusterClient{
+				crclient: fake.NewClientBuilder().Build(),
+			},
+		},
+		mtuProberCleanedUp: true, // Start with true
+	}
+	t.Setenv("NETWORK_CHECK_TARGET_IMAGE", "test-image")
+
+	infra := &bootstrap.InfraStatus{
+		APIServers: map[string]bootstrap.APIServer{
+			bootstrap.APIServerDefault: {Host: "api.test", Port: "6443"},
+		},
+	}
+
+	// Will fail (no ConfigMap, can't create Job due to bindata), but
+	// mtuProberCleanedUp should be set to false before deployment attempt
+	_, err := r.probeMTU(t.Context(), &operv1.Network{ObjectMeta: metav1.ObjectMeta{Name: "cluster"}}, infra)
+	if err == nil {
+		t.Fatal("Expected probeMTU to fail when ConfigMap missing and Job creation fails")
+	}
+
+	// Critical check: flag should be false, proving it was set before deployment
+	if r.mtuProberCleanedUp {
+		t.Error("mtuProberCleanedUp should be false, proving cleanup registration happens before deployment")
+	}
+}
