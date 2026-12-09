@@ -38,8 +38,13 @@ import (
 var OperatorYAML = "bindata/observability/07-observability-operator.yaml"
 
 const (
-	FlowCollectorYAML    = "bindata/observability/08-flowcollector.yaml"
-	OperatorNamespace    = "netobserv-operator"
+	FlowCollectorYAML = "bindata/observability/08-flowcollector.yaml"
+	// OperatorNamespace is the namespace the OLM resources are created in. It must
+	// match the Namespace in OperatorYAML.
+	OperatorNamespace = "openshift-netobserv-operator"
+	// OperatorName is the metadata.name of the Subscription and OperatorGroup in
+	// OperatorYAML, which is the Network Observability operator package name.
+	OperatorName         = "netobserv-operator"
 	FlowCollectorVersion = "v1beta2"
 	FlowCollectorName    = "cluster"
 	NetworkCRName        = "cluster"
@@ -437,7 +442,7 @@ func (r *ReconcileObservability) teardownNetObservOperator(ctx context.Context) 
 		Version: "v1alpha1",
 		Kind:    "Subscription",
 	})
-	subscription.SetName(OperatorNamespace)
+	subscription.SetName(OperatorName)
 	subscription.SetNamespace(OperatorNamespace)
 	if err := r.client.Delete(ctx, subscription); err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("failed to delete Subscription: %w", err)
@@ -449,7 +454,7 @@ func (r *ReconcileObservability) teardownNetObservOperator(ctx context.Context) 
 		Version: "v1",
 		Kind:    "OperatorGroup",
 	})
-	operatorGroup.SetName(OperatorNamespace)
+	operatorGroup.SetName(OperatorName)
 	operatorGroup.SetNamespace(OperatorNamespace)
 	if err := r.client.Delete(ctx, operatorGroup); err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("failed to delete OperatorGroup: %w", err)
