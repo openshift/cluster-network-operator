@@ -1,11 +1,8 @@
 package observability
 
 import (
-	"bytes"
 	"context"
-	"errors"
 	"fmt"
-	"io"
 	"os"
 	"strings"
 	"time"
@@ -14,6 +11,7 @@ import (
 	operatorv1 "github.com/openshift/api/operator/v1"
 	cnoclient "github.com/openshift/cluster-network-operator/pkg/client"
 	"github.com/openshift/cluster-network-operator/pkg/controller/statusmanager"
+	"github.com/openshift/cluster-network-operator/pkg/render"
 	"github.com/openshift/library-go/pkg/operator/configobserver/featuregates"
 	operatorv1helpers "github.com/openshift/library-go/pkg/operator/v1helpers"
 	corev1 "k8s.io/api/core/v1"
@@ -23,7 +21,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
-	"k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/klog/v2"
 	crclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
@@ -37,8 +34,16 @@ import (
 // tests can point it at a temporary manifest.
 var OperatorYAML = "bindata/observability/07-observability-operator.yaml"
 
+// CatalogSourceYAML is the manifest for the CatalogSource CNO creates when a
+// catalog image override is configured; it is not applied otherwise. Like
+// OperatorYAML it is a var only so tests can point it at a temporary manifest.
+var CatalogSourceYAML = "bindata/observability/06-catalog-source.yaml"
+
 const (
 	FlowCollectorYAML = "bindata/observability/08-flowcollector.yaml"
+	// CatalogSourceNamespace is the namespace an overriding CatalogSource is created
+	// in. It must match the namespace in CatalogSourceYAML.
+	CatalogSourceNamespace = "openshift-marketplace"
 	// OperatorNamespace is the namespace the OLM resources are created in. It must
 	// match the Namespace in OperatorYAML.
 	OperatorNamespace = "openshift-netobserv-operator"
@@ -77,10 +82,11 @@ const NetworkObservabilityInstalledByCNO = "NetworkObservabilityInstalledByCNO"
 // Reasons for the NetworkObservabilityInstalledByCNO condition
 const (
 	// Re-evaluatable (Status False; re-checked every reconcile, can still install)
-	reasonFeatureGateDisabled = "FeatureGateDisabled"
-	reasonNoAction            = "NoAction"
-	reasonSNO                 = "SNO"
-	reasonUpgradedCluster     = "UpgradedCluster"
+	reasonFeatureGateDisabled  = "FeatureGateDisabled"
+	reasonNoAction             = "NoAction"
+	reasonSNO                  = "SNO"
+	reasonUpgradedCluster      = "UpgradedCluster"
+	reasonInvalidCatalogConfig = "InvalidCatalogConfig"
 
 	// In-progress (Status False; the install is underway)
 	reasonWaitingForCluster     = "WaitingForCluster"
@@ -133,6 +139,81 @@ var installAttemptReasons = sets.New(
 	reasonRollbackFailed,
 )
 
+// Environment variables that redirect the Network Observability install at a
+// different OLM catalog. They exist so a test cluster can install an unreleased
+// build (for example from the Network Observability CI) instead of the released
+// operator; see docs/enable_network_observability_on_day_0.md. Unset, they
+// reproduce the shipped behavior exactly, and they are deliberately absent from
+// the CNO deployment in manifests/ so they are not mistaken for supported config.
+const (
+	EnvNetObservCatalogImage        = "NETOBSERV_CATALOG_IMAGE"
+	EnvNetObservCatalogSource       = "NETOBSERV_CATALOG_SOURCE"
+	EnvNetObservSubscriptionChannel = "NETOBSERV_SUBSCRIPTION_CHANNEL"
+)
+
+const (
+	defaultCatalogSource = "redhat-operators"
+	defaultChannel       = "stable"
+)
+
+// catalogConfig holds the OLM catalog coordinates the Subscription is rendered
+// with. The zero value means "no override" and resolves to the released
+// operator's coordinates, so it is safe to use directly.
+type catalogConfig struct {
+	// Image, when non-empty, is a catalog image CNO creates a CatalogSource for,
+	// named Source in CatalogSourceNamespace. Empty means CNO uses a CatalogSource
+	// that already exists on the cluster and creates none.
+	Image string
+	// Source and Channel are the Subscription's spec.source and spec.channel.
+	Source  string
+	Channel string
+}
+
+// withDefaults fills unset coordinates with the released-operator ones, so that
+// the zero catalogConfig renders the Subscription CNO has always shipped. Every
+// method that reads Source or Channel goes through it, so no caller can skip
+// the defaulting.
+func (c catalogConfig) withDefaults() catalogConfig {
+	if c.Source == "" {
+		c.Source = defaultCatalogSource
+	}
+	if c.Channel == "" {
+		c.Channel = defaultChannel
+	}
+	return c
+}
+
+// newCatalogConfig reads the catalog override environment variables.
+func newCatalogConfig() catalogConfig {
+	return catalogConfig{
+		Image:   os.Getenv(EnvNetObservCatalogImage),
+		Source:  os.Getenv(EnvNetObservCatalogSource),
+		Channel: os.Getenv(EnvNetObservSubscriptionChannel),
+	}.withDefaults()
+}
+
+// validate rejects a catalog image override that would have CNO create a
+// CatalogSource over one of the cluster's default catalogs, clobbering it for
+// every other operator on the cluster.
+func (c catalogConfig) validate() error {
+	c = c.withDefaults()
+	if c.Image != "" && c.Source == defaultCatalogSource {
+		return fmt.Errorf("%s is set but %s is still the default %q; set %s to a name of your own so CNO does not overwrite the cluster's %q catalog",
+			EnvNetObservCatalogImage, EnvNetObservCatalogSource, defaultCatalogSource, EnvNetObservCatalogSource, defaultCatalogSource)
+	}
+	return nil
+}
+
+// renderData returns the template data for the bindata/observability manifests.
+func (c catalogConfig) renderData() *render.RenderData {
+	c = c.withDefaults()
+	data := render.MakeRenderData()
+	data.Data["NetObservCatalogImage"] = c.Image
+	data.Data["NetObservCatalogSource"] = c.Source
+	data.Data["NetObservSubscriptionChannel"] = c.Channel
+	return &data
+}
+
 // Add creates a new controller. Referenced in add_networkconfig.go.
 func Add(mgr manager.Manager, _ *statusmanager.StatusManager, _ cnoclient.Client, featureGate featuregates.FeatureGate) error {
 	klog.Info("Add Network Observability Operator to manager")
@@ -140,9 +221,14 @@ func Add(mgr manager.Manager, _ *statusmanager.StatusManager, _ cnoclient.Client
 }
 
 func newReconciler(client crclient.Client, featureGate featuregates.FeatureGate) *ReconcileObservability {
+	catalog := newCatalogConfig()
+	if catalog.Image != "" {
+		klog.Infof("Network Observability catalog overridden: image %s, source %s, channel %s", catalog.Image, catalog.Source, catalog.Channel)
+	}
 	return &ReconcileObservability{
 		client:      client,
 		featureGate: featureGate,
+		catalog:     catalog,
 	}
 }
 
@@ -167,6 +253,7 @@ var _ reconcile.Reconciler = &ReconcileObservability{}
 type ReconcileObservability struct {
 	client      crclient.Client
 	featureGate featuregates.FeatureGate
+	catalog     catalogConfig
 }
 
 // Reconcile reacts to changes in Network CR
@@ -427,9 +514,19 @@ func (r *ReconcileObservability) installFailure(ctx context.Context) (string, st
 	return reasonOperatorInstallFailed, "Failed to install Network Observability Operator within 20 minutes. Rolled back. Will not retry."
 }
 
+// isNetObservCSV reports whether a ClusterServiceVersion name belongs to the
+// Network Observability Operator. The released operator and the upstream build
+// use different CSV name prefixes (network-observability-operator.v1.9.0 versus
+// netobserv-operator.v0.0.0-sha-main), and either can be present depending on
+// which catalog the Subscription resolved against.
+func isNetObservCSV(name string) bool {
+	return strings.HasPrefix(name, "network-observability-operator") || strings.HasPrefix(name, "netobserv-operator")
+}
+
 // teardownNetObservOperator deletes the OLM resources CNO created for Network
 // Observability, which are the Subscription, OperatorGroup, any
-// ClusterServiceVersion, and the operator namespace.
+// ClusterServiceVersion, the operator namespace, and the CatalogSource when CNO
+// created one.
 func (r *ReconcileObservability) teardownNetObservOperator(ctx context.Context) error {
 	// Bound the teardown so a stalled API request cannot block the
 	// reconciliation worker indefinitely.
@@ -446,6 +543,23 @@ func (r *ReconcileObservability) teardownNetObservOperator(ctx context.Context) 
 	subscription.SetNamespace(OperatorNamespace)
 	if err := r.client.Delete(ctx, subscription); err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("failed to delete Subscription: %w", err)
+	}
+
+	// Only CNO's own CatalogSource is removed. Without a catalog image override
+	// the Subscription resolved against a CatalogSource CNO never created, which
+	// other operators on the cluster depend on.
+	if catalog := r.catalog.withDefaults(); catalog.Image != "" {
+		catalogSource := &unstructured.Unstructured{}
+		catalogSource.SetGroupVersionKind(schema.GroupVersionKind{
+			Group:   "operators.coreos.com",
+			Version: "v1alpha1",
+			Kind:    "CatalogSource",
+		})
+		catalogSource.SetName(catalog.Source)
+		catalogSource.SetNamespace(CatalogSourceNamespace)
+		if err := r.client.Delete(ctx, catalogSource); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("failed to delete CatalogSource: %w", err)
+		}
 	}
 
 	operatorGroup := &unstructured.Unstructured{}
@@ -474,7 +588,7 @@ func (r *ReconcileObservability) teardownNetObservOperator(ctx context.Context) 
 	}
 	for i := range csvList.Items {
 		csv := &csvList.Items[i]
-		if !strings.HasPrefix(csv.GetName(), "network-observability-operator") {
+		if !isNetObservCSV(csv.GetName()) {
 			continue
 		}
 		if err := r.client.Delete(ctx, csv); err != nil && !apierrors.IsNotFound(err) {
@@ -593,6 +707,15 @@ func (r *ReconcileObservability) shouldInstallAndSetCondition(ctx context.Contex
 		return false, r.setNetworkObservabilityCondition(ctx, operatorv1.ConditionFalse, reasonFeatureGateDisabled, "NetworkObservabilityInstall feature gate is not enabled")
 	}
 
+	// A bad catalog override would otherwise be discovered only once the apply
+	// has already damaged a shared CatalogSource, so refuse before installing.
+	// This is re-evaluated each reconcile, but the config is read at startup, so
+	// in practice it clears on the next CNO restart.
+	if err := r.catalog.validate(); err != nil {
+		return false, r.setNetworkObservabilityCondition(ctx, operatorv1.ConditionFalse, reasonInvalidCatalogConfig,
+			fmt.Sprintf("Network Observability catalog configuration is invalid: %v", err))
+	}
+
 	// Get Network CR information
 	var network configv1.Network
 	if err := r.client.Get(ctx, types.NamespacedName{Name: NetworkCRName}, &network); err != nil {
@@ -685,22 +808,14 @@ func (r *ReconcileObservability) isNetObservOperatorInstalled(ctx context.Contex
 	return true, nil
 }
 
-// applyManifest reads a YAML file and applies all resources using server-side apply
+// applyManifest renders a YAML file and applies all resources using server-side apply
 func (r *ReconcileObservability) applyManifest(ctx context.Context, yamlPath, description string) error {
-	yamlBytes, err := os.ReadFile(yamlPath)
+	objs, err := render.RenderTemplate(yamlPath, r.catalog.renderData())
 	if err != nil {
-		return fmt.Errorf("failed to read %s manifest %s: %w", description, yamlPath, err)
+		return fmt.Errorf("failed to render %s manifest %s: %w", description, yamlPath, err)
 	}
 
-	dec := yaml.NewYAMLOrJSONDecoder(bytes.NewReader(yamlBytes), 4096)
-	for {
-		obj := &unstructured.Unstructured{}
-		if err := dec.Decode(obj); err != nil {
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			return err
-		}
+	for _, obj := range objs {
 		if obj.GetKind() == "" {
 			continue
 		}
@@ -726,7 +841,16 @@ func (r *ReconcileObservability) applyManifest(ctx context.Context, yamlPath, de
 	return nil
 }
 
+// installNetObservOperator applies the OLM resources that install the operator:
+// the namespace, OperatorGroup and Subscription, preceded by a CatalogSource
+// when a catalog image override is configured. The CatalogSource goes first so
+// the Subscription has a source to resolve against, though OLM retries either way.
 func (r *ReconcileObservability) installNetObservOperator(ctx context.Context) error {
+	if r.catalog.Image != "" {
+		if err := r.applyManifest(ctx, CatalogSourceYAML, "Network Observability CatalogSource"); err != nil {
+			return err
+		}
+	}
 	return r.applyManifest(ctx, OperatorYAML, "Network Observability Operator")
 }
 

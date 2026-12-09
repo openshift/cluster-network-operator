@@ -11,6 +11,7 @@ import (
 
 	configv1 "github.com/openshift/api/config/v1"
 	operatorv1 "github.com/openshift/api/operator/v1"
+	"github.com/openshift/cluster-network-operator/pkg/render"
 	"github.com/openshift/library-go/pkg/operator/configobserver/featuregates"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -2814,4 +2815,359 @@ func TestSetCondition_PreservesTimestampBetweenInstallReasons(t *testing.T) {
 	g.Expect(cond).NotTo(BeNil())
 	g.Expect(cond.Reason).To(Equal("InstallingOperator"))
 	g.Expect(cond.LastTransitionTime.Time).To(BeTemporally("~", since, time.Second))
+}
+
+// Catalog override tests
+//
+// The override exists so a test cluster can install an unreleased Network
+// Observability build (for example from the Network Observability CI) instead of
+// the released operator. Unset, it must reproduce the shipped behavior exactly.
+
+// repoRoot is where bindata/ lives, relative to this package.
+const repoRoot = "../../.."
+
+// realManifest returns the path to a shipped bindata/observability manifest.
+func realManifest(name string) string {
+	return filepath.Join(repoRoot, "bindata", "observability", name)
+}
+
+func TestNewCatalogConfig_DefaultsToReleasedOperator(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	t.Setenv(EnvNetObservCatalogImage, "")
+	t.Setenv(EnvNetObservCatalogSource, "")
+	t.Setenv(EnvNetObservSubscriptionChannel, "")
+
+	c := newCatalogConfig()
+	g.Expect(c.Image).To(BeEmpty())
+	g.Expect(c.Source).To(Equal("redhat-operators"))
+	g.Expect(c.Channel).To(Equal("stable"))
+	g.Expect(c.validate()).To(Succeed())
+}
+
+func TestNewCatalogConfig_ReadsOverrides(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	const image = "quay.io/netobserv/network-observability-operator-catalog:v0.0.0-sha-main"
+	t.Setenv(EnvNetObservCatalogImage, image)
+	t.Setenv(EnvNetObservCatalogSource, "netobserv-dev-catalog")
+	t.Setenv(EnvNetObservSubscriptionChannel, "latest")
+
+	c := newCatalogConfig()
+	g.Expect(c.Image).To(Equal(image))
+	g.Expect(c.Source).To(Equal("netobserv-dev-catalog"))
+	g.Expect(c.Channel).To(Equal("latest"))
+	g.Expect(c.validate()).To(Succeed())
+}
+
+// A catalog image with the default source name would have CNO overwrite the
+// cluster's redhat-operators CatalogSource, breaking every other operator.
+func TestCatalogConfig_ValidateRejectsDefaultSourceWithImage(t *testing.T) {
+	for name, c := range map[string]catalogConfig{
+		"explicit default source": {Image: "quay.io/example/catalog:v1", Source: "redhat-operators"},
+		"source left unset":       {Image: "quay.io/example/catalog:v1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			err := c.validate()
+			g.Expect(err).To(HaveOccurred(), "a catalog image with the default source must be rejected")
+			g.Expect(err.Error()).To(ContainSubstring(EnvNetObservCatalogSource))
+		})
+	}
+}
+
+// The shipped manifest must keep rendering the released-operator coordinates
+// when nothing is overridden.
+func TestRenderOperatorManifest_DefaultsUnchanged(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	objs, err := render.RenderTemplate(realManifest("07-observability-operator.yaml"), catalogConfig{}.renderData())
+	g.Expect(err).NotTo(HaveOccurred(), "the shipped operator manifest must render with the default catalog config")
+
+	sub := findObjectOfKind(objs, "Subscription")
+	g.Expect(sub).NotTo(BeNil(), "rendered manifest should contain a Subscription")
+	g.Expect(nestedString(t, sub, "spec", "source")).To(Equal("redhat-operators"))
+	g.Expect(nestedString(t, sub, "spec", "channel")).To(Equal("stable"))
+	g.Expect(nestedString(t, sub, "spec", "name")).To(Equal("netobserv-operator"))
+	g.Expect(nestedString(t, sub, "spec", "sourceNamespace")).To(Equal(CatalogSourceNamespace))
+
+	// No CatalogSource is part of the operator manifest.
+	g.Expect(findObjectOfKind(objs, "CatalogSource")).To(BeNil())
+}
+
+func TestRenderOperatorManifest_Overridden(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	c := catalogConfig{
+		Image:   "quay.io/netobserv/network-observability-operator-catalog:v0.0.0-sha-main",
+		Source:  "netobserv-dev-catalog",
+		Channel: "latest",
+	}
+
+	objs, err := render.RenderTemplate(realManifest("07-observability-operator.yaml"), c.renderData())
+	g.Expect(err).NotTo(HaveOccurred())
+
+	sub := findObjectOfKind(objs, "Subscription")
+	g.Expect(sub).NotTo(BeNil())
+	g.Expect(nestedString(t, sub, "spec", "source")).To(Equal("netobserv-dev-catalog"))
+	g.Expect(nestedString(t, sub, "spec", "channel")).To(Equal("latest"))
+	// The package name is identical upstream and downstream, so it never changes.
+	g.Expect(nestedString(t, sub, "spec", "name")).To(Equal("netobserv-operator"))
+}
+
+func TestRenderCatalogSourceManifest(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	c := catalogConfig{
+		Image:   "quay.io/netobserv/network-observability-operator-catalog:v0.0.0-sha-main",
+		Source:  "netobserv-dev-catalog",
+		Channel: "latest",
+	}
+
+	objs, err := render.RenderTemplate(realManifest("06-catalog-source.yaml"), c.renderData())
+	g.Expect(err).NotTo(HaveOccurred(), "the shipped CatalogSource manifest must render")
+	g.Expect(objs).To(HaveLen(1))
+
+	cs := objs[0]
+	g.Expect(cs.GetKind()).To(Equal("CatalogSource"))
+	g.Expect(cs.GetName()).To(Equal("netobserv-dev-catalog"))
+	g.Expect(cs.GetNamespace()).To(Equal(CatalogSourceNamespace))
+	g.Expect(nestedString(t, cs, "spec", "image")).To(Equal(c.Image))
+	g.Expect(nestedString(t, cs, "spec", "sourceType")).To(Equal("grpc"))
+}
+
+// With no override, installNetObservOperator must not touch any CatalogSource.
+func TestInstallNetObservOperator_SkipsCatalogSourceByDefault(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatalf("Failed to add corev1 to scheme: %v", err)
+	}
+
+	origOperatorYAML := OperatorYAML
+	OperatorYAML = realManifest("07-observability-operator.yaml")
+	defer func() { OperatorYAML = origOperatorYAML }()
+
+	// Point the CatalogSource manifest at a path that does not exist: if the
+	// default path ever tried to render it, this would fail loudly.
+	origCatalogYAML := CatalogSourceYAML
+	CatalogSourceYAML = filepath.Join(t.TempDir(), "does-not-exist.yaml")
+	defer func() { CatalogSourceYAML = origCatalogYAML }()
+
+	client := fake.NewClientBuilder().WithScheme(scheme).Build()
+	r := &ReconcileObservability{client: client, featureGate: createEnabledFeatureGate()}
+
+	g.Expect(r.installNetObservOperator(t.Context())).To(Succeed())
+
+	cs := &unstructured.Unstructured{}
+	cs.SetGroupVersionKind(schema.GroupVersionKind{Group: "operators.coreos.com", Version: "v1alpha1", Kind: "CatalogSource"})
+	err := client.Get(t.Context(), types.NamespacedName{Name: "redhat-operators", Namespace: CatalogSourceNamespace}, cs)
+	g.Expect(errors.IsNotFound(err)).To(BeTrue(), "no CatalogSource should be created without an override")
+}
+
+func TestInstallNetObservOperator_AppliesCatalogSourceWhenOverridden(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatalf("Failed to add corev1 to scheme: %v", err)
+	}
+
+	origOperatorYAML := OperatorYAML
+	OperatorYAML = realManifest("07-observability-operator.yaml")
+	defer func() { OperatorYAML = origOperatorYAML }()
+	origCatalogYAML := CatalogSourceYAML
+	CatalogSourceYAML = realManifest("06-catalog-source.yaml")
+	defer func() { CatalogSourceYAML = origCatalogYAML }()
+
+	c := catalogConfig{
+		Image:   "quay.io/netobserv/network-observability-operator-catalog:v0.0.0-sha-main",
+		Source:  "netobserv-dev-catalog",
+		Channel: "latest",
+	}
+
+	client := fake.NewClientBuilder().WithScheme(scheme).Build()
+	r := &ReconcileObservability{client: client, featureGate: createEnabledFeatureGate(), catalog: c}
+
+	g.Expect(r.installNetObservOperator(t.Context())).To(Succeed())
+
+	cs := &unstructured.Unstructured{}
+	cs.SetGroupVersionKind(schema.GroupVersionKind{Group: "operators.coreos.com", Version: "v1alpha1", Kind: "CatalogSource"})
+	g.Expect(client.Get(t.Context(), types.NamespacedName{Name: "netobserv-dev-catalog", Namespace: CatalogSourceNamespace}, cs)).To(Succeed())
+	g.Expect(nestedString(t, cs, "spec", "image")).To(Equal(c.Image))
+
+	// And the Subscription points at it.
+	sub := &unstructured.Unstructured{}
+	sub.SetGroupVersionKind(schema.GroupVersionKind{Group: "operators.coreos.com", Version: "v1alpha1", Kind: "Subscription"})
+	g.Expect(client.Get(t.Context(), types.NamespacedName{Name: OperatorName, Namespace: OperatorNamespace}, sub)).To(Succeed())
+	g.Expect(nestedString(t, sub, "spec", "source")).To(Equal("netobserv-dev-catalog"))
+	g.Expect(nestedString(t, sub, "spec", "channel")).To(Equal("latest"))
+}
+
+// An invalid override must stop the install rather than clobber a shared catalog.
+func TestReconcile_InvalidCatalogConfigBlocksInstall(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	scheme := runtime.NewScheme()
+	if err := configv1.AddToScheme(scheme); err != nil {
+		t.Fatalf("Failed to add configv1 to scheme: %v", err)
+	}
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatalf("Failed to add corev1 to scheme: %v", err)
+	}
+	if err := operatorv1.AddToScheme(scheme); err != nil {
+		t.Fatalf("Failed to add operatorv1 to scheme: %v", err)
+	}
+
+	// Rendering must never be reached, so leave the manifests pointing at nothing.
+	origOperatorYAML := OperatorYAML
+	OperatorYAML = filepath.Join(t.TempDir(), "does-not-exist.yaml")
+	defer func() { OperatorYAML = origOperatorYAML }()
+
+	network := createTestNetwork("cluster", "InstallAndEnable")
+	operatorNetwork := createTestOperatorNetwork("cluster")
+	infra := createTestInfrastructure(configv1.HighlyAvailableTopologyMode)
+	cv := createTestClusterVersionAvailableSince(time.Now())
+
+	client := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(network, operatorNetwork, infra, cv).
+		WithStatusSubresource(&operatorv1.Network{}).
+		Build()
+
+	r := &ReconcileObservability{
+		client:      client,
+		featureGate: createEnabledFeatureGate(),
+		// Image set but source left at the default: rejected.
+		catalog: catalogConfig{Image: "quay.io/example/catalog:v1", Source: "redhat-operators", Channel: "latest"},
+	}
+
+	_, err := r.Reconcile(t.Context(), reconcile.Request{NamespacedName: types.NamespacedName{Name: "cluster"}})
+	g.Expect(err).NotTo(HaveOccurred())
+
+	updated := &operatorv1.Network{}
+	g.Expect(client.Get(t.Context(), types.NamespacedName{Name: "cluster"}, updated)).To(Succeed())
+	cond := findNetObservCondition(updated)
+	g.Expect(cond).NotTo(BeNil())
+	g.Expect(cond.Status).To(Equal(operatorv1.ConditionFalse))
+	g.Expect(cond.Reason).To(Equal(reasonInvalidCatalogConfig))
+	g.Expect(cond.Message).To(ContainSubstring(EnvNetObservCatalogSource))
+}
+
+func TestTeardownNetObservOperator_DeletesCNOCreatedCatalogSource(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatalf("Failed to add corev1 to scheme: %v", err)
+	}
+
+	cs := createTestCatalogSource("netobserv-dev-catalog")
+	ns := createTestCNONamespace(OperatorNamespace)
+
+	client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cs, ns).Build()
+	r := &ReconcileObservability{
+		client:      client,
+		featureGate: createEnabledFeatureGate(),
+		catalog: catalogConfig{
+			Image:   "quay.io/netobserv/network-observability-operator-catalog:v0.0.0-sha-main",
+			Source:  "netobserv-dev-catalog",
+			Channel: "latest",
+		},
+	}
+
+	g.Expect(r.teardownNetObservOperator(t.Context())).To(Succeed())
+
+	got := createTestCatalogSource("netobserv-dev-catalog")
+	err := client.Get(t.Context(), types.NamespacedName{Name: got.GetName(), Namespace: got.GetNamespace()}, got)
+	g.Expect(errors.IsNotFound(err)).To(BeTrue(), "the CatalogSource CNO created should be deleted")
+}
+
+// Without an override the Subscription resolved against a CatalogSource CNO
+// never created, and that other operators depend on. Teardown must leave it.
+func TestTeardownNetObservOperator_LeavesSharedCatalogSource(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatalf("Failed to add corev1 to scheme: %v", err)
+	}
+
+	cs := createTestCatalogSource("redhat-operators")
+	ns := createTestCNONamespace(OperatorNamespace)
+
+	client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cs, ns).Build()
+	r := &ReconcileObservability{client: client, featureGate: createEnabledFeatureGate()}
+
+	g.Expect(r.teardownNetObservOperator(t.Context())).To(Succeed())
+
+	got := createTestCatalogSource("redhat-operators")
+	g.Expect(client.Get(t.Context(), types.NamespacedName{Name: got.GetName(), Namespace: got.GetNamespace()}, got)).
+		To(Succeed(), "the cluster's shared CatalogSource must not be deleted")
+}
+
+// Rollback of a CI build has to find its CSV, which uses a different name
+// prefix from the released operator's.
+func TestTeardownNetObservOperator_DeletesUpstreamCSV(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatalf("Failed to add corev1 to scheme: %v", err)
+	}
+
+	csv := createTestCSV("netobserv-operator.v0.0.0-sha-main", "Installing")
+	ns := createTestCNONamespace(OperatorNamespace)
+
+	client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(csv, ns).Build()
+	r := &ReconcileObservability{client: client, featureGate: createEnabledFeatureGate()}
+
+	g.Expect(r.teardownNetObservOperator(t.Context())).To(Succeed())
+
+	got := createTestCSV("netobserv-operator.v0.0.0-sha-main", "")
+	err := client.Get(t.Context(), types.NamespacedName{Name: got.GetName(), Namespace: OperatorNamespace}, got)
+	g.Expect(errors.IsNotFound(err)).To(BeTrue())
+}
+
+func TestIsNetObservCSV(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	for name, want := range map[string]bool{
+		"network-observability-operator.v1.12.1": true,
+		"netobserv-operator.v0.0.0-sha-main":     true,
+		"netobserv-operator.v2.0.3-community":    true,
+		"some-other-operator.v1.0.0":             false,
+		"":                                       false,
+	} {
+		g.Expect(isNetObservCSV(name)).To(Equal(want), "isNetObservCSV(%q)", name)
+	}
+}
+
+func createTestCatalogSource(name string) *unstructured.Unstructured {
+	cs := &unstructured.Unstructured{}
+	cs.SetGroupVersionKind(schema.GroupVersionKind{Group: "operators.coreos.com", Version: "v1alpha1", Kind: "CatalogSource"})
+	cs.SetName(name)
+	cs.SetNamespace(CatalogSourceNamespace)
+	return cs
+}
+
+func findObjectOfKind(objs []*unstructured.Unstructured, kind string) *unstructured.Unstructured {
+	for _, obj := range objs {
+		if obj.GetKind() == kind {
+			return obj
+		}
+	}
+	return nil
+}
+
+func nestedString(t *testing.T, obj *unstructured.Unstructured, fields ...string) string {
+	t.Helper()
+	v, found, err := unstructured.NestedString(obj.Object, fields...)
+	if err != nil {
+		t.Fatalf("reading %v from %s %s: %v", fields, obj.GetKind(), obj.GetName(), err)
+	}
+	if !found {
+		t.Fatalf("%v not set on %s %s", fields, obj.GetKind(), obj.GetName())
+	}
+	return v
 }

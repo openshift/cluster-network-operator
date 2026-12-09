@@ -15,8 +15,8 @@ metadata:
   name: netobserv-operator
   namespace: openshift-netobserv-operator
 spec:
-  channel: stable
+  channel: {{ .NetObservSubscriptionChannel }}
   installPlanApproval: Automatic
   name: netobserv-operator
-  source: redhat-operators
+  source: {{ .NetObservCatalogSource }}
   sourceNamespace: openshift-marketplace
