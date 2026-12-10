@@ -151,9 +151,38 @@ const (
 	EnvNetObservSubscriptionChannel = "NETOBSERV_SUBSCRIPTION_CHANNEL"
 )
 
+// TEMPORARY -- DO NOT SHIP.
+//
+// The defaults below install the latest Network Observability CI build from the
+// upstream main branch instead of the released operator, so that a cluster gets
+// the CI build with no configuration at all. Because a catalog image is
+// defaulted, CNO creates the CatalogSource itself on every install.
+//
+// This is not a supported configuration: the catalog is an unsigned community
+// build from a rolling tag that is rebuilt on every merge to netobserv main.
+// Revert this block to restore the shipped defaults:
+//
+//	defaultCatalogImage  = ""
+//	defaultCatalogSource = "redhat-operators"
+//	defaultChannel       = "stable"
+//
+// There is no way to turn this off at runtime: with the image defaulted, an
+// unset and an empty NETOBSERV_CATALOG_IMAGE are indistinguishable. Point
+// NETOBSERV_CATALOG_IMAGE at a different catalog, or revert, to change it.
 const (
-	defaultCatalogSource = "redhat-operators"
-	defaultChannel       = "stable"
+	defaultCatalogImage  = "quay.io/netobserv/network-observability-operator-catalog:v0.0.0-sha-main"
+	defaultCatalogSource = "netobserv-dev-catalog"
+	defaultChannel       = "latest"
+)
+
+// sharedCatalogSources are the CatalogSources an OpenShift cluster ships with.
+// CNO must never create a CatalogSource over one of these: it would replace the
+// catalog that every other operator on the cluster resolves against.
+var sharedCatalogSources = sets.New(
+	"redhat-operators",
+	"certified-operators",
+	"community-operators",
+	"redhat-marketplace",
 )
 
 // catalogConfig holds the OLM catalog coordinates the Subscription is rendered
@@ -169,11 +198,12 @@ type catalogConfig struct {
 	Channel string
 }
 
-// withDefaults fills unset coordinates with the released-operator ones, so that
-// the zero catalogConfig renders the Subscription CNO has always shipped. Every
-// method that reads Source or Channel goes through it, so no caller can skip
-// the defaulting.
+// withDefaults fills unset coordinates with the default ones. Every method that
+// reads a coordinate goes through it, so no caller can skip the defaulting.
 func (c catalogConfig) withDefaults() catalogConfig {
+	if c.Image == "" {
+		c.Image = defaultCatalogImage
+	}
 	if c.Source == "" {
 		c.Source = defaultCatalogSource
 	}
@@ -192,14 +222,14 @@ func newCatalogConfig() catalogConfig {
 	}.withDefaults()
 }
 
-// validate rejects a catalog image override that would have CNO create a
-// CatalogSource over one of the cluster's default catalogs, clobbering it for
-// every other operator on the cluster.
+// validate rejects a catalog image that would have CNO create a CatalogSource
+// over one of the cluster's shipped catalogs, clobbering it for every other
+// operator on the cluster.
 func (c catalogConfig) validate() error {
 	c = c.withDefaults()
-	if c.Image != "" && c.Source == defaultCatalogSource {
-		return fmt.Errorf("%s is set but %s is still the default %q; set %s to a name of your own so CNO does not overwrite the cluster's %q catalog",
-			EnvNetObservCatalogImage, EnvNetObservCatalogSource, defaultCatalogSource, EnvNetObservCatalogSource, defaultCatalogSource)
+	if c.Image != "" && sharedCatalogSources.Has(c.Source) {
+		return fmt.Errorf("%s is set but %s is %q, one of the catalogs the cluster ships; set %s to a name of your own so CNO does not overwrite it",
+			EnvNetObservCatalogImage, EnvNetObservCatalogSource, c.Source, EnvNetObservCatalogSource)
 	}
 	return nil
 }
@@ -223,7 +253,8 @@ func Add(mgr manager.Manager, _ *statusmanager.StatusManager, _ cnoclient.Client
 func newReconciler(client crclient.Client, featureGate featuregates.FeatureGate) *ReconcileObservability {
 	catalog := newCatalogConfig()
 	if catalog.Image != "" {
-		klog.Infof("Network Observability catalog overridden: image %s, source %s, channel %s", catalog.Image, catalog.Source, catalog.Channel)
+		klog.Infof("Network Observability will be installed from CatalogSource %s (image %s), channel %s. This is not a supported configuration.",
+			catalog.Source, catalog.Image, catalog.Channel)
 	}
 	return &ReconcileObservability{
 		client:      client,
@@ -846,7 +877,7 @@ func (r *ReconcileObservability) applyManifest(ctx context.Context, yamlPath, de
 // when a catalog image override is configured. The CatalogSource goes first so
 // the Subscription has a source to resolve against, though OLM retries either way.
 func (r *ReconcileObservability) installNetObservOperator(ctx context.Context) error {
-	if r.catalog.Image != "" {
+	if r.catalog.withDefaults().Image != "" {
 		if err := r.applyManifest(ctx, CatalogSourceYAML, "Network Observability CatalogSource"); err != nil {
 			return err
 		}
