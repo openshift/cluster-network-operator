@@ -118,12 +118,17 @@ func mergeUserSystemNoProxy(proxy *configv1.Proxy, infra *configv1.Infrastructur
 				set.Insert(fmt.Sprintf(".%s.compute.internal", region))
 			}
 		case configv1.AzurePlatformType:
-			if cloudName := infra.Status.PlatformStatus.Azure.CloudName; cloudName != configv1.AzurePublicCloud {
+			if azure := infra.Status.PlatformStatus.Azure; azure != nil && azure.CloudName != configv1.AzurePublicCloud {
 				// https://learn.microsoft.com/en-us/azure/virtual-network/what-is-ip-address-168-63-129-16
 				set.Insert("168.63.129.16")
 				// https://bugzilla.redhat.com/show_bug.cgi?id=2104997
-				if cloudName == configv1.AzureStackCloud {
-					set.Insert(infra.Status.PlatformStatus.Azure.ARMEndpoint)
+				if azure.ARMEndpoint != "" {
+					// NO_PROXY matches hosts, not URLs.
+					armEndpoint, err := url.Parse(azure.ARMEndpoint)
+					if err != nil {
+						return "", fmt.Errorf("failed to parse Azure ARM endpoint %q: %w", azure.ARMEndpoint, err)
+					}
+					set.Insert(armEndpoint.Hostname())
 				}
 			}
 		case configv1.GCPPlatformType:

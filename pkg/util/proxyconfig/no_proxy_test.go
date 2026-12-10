@@ -80,6 +80,18 @@ func infraConfig(platform configv1.PlatformType, domain, region string) *configv
 	}
 }
 
+func azureInfraConfig(cloudName configv1.AzureCloudEnvironment, armEndpoint, domain string) *configv1.Infrastructure {
+	infra := infraConfig(configv1.AzurePlatformType, domain, "")
+	infra.Status.PlatformStatus = &configv1.PlatformStatus{
+		Type: configv1.AzurePlatformType,
+		Azure: &configv1.AzurePlatformStatus{
+			CloudName:   cloudName,
+			ARMEndpoint: armEndpoint,
+		},
+	}
+	return infra
+}
+
 func netConfig(cluster string, svcNet []string) *configv1.Network {
 	clusterNet := configv1.ClusterNetworkEntry{CIDR: cluster}
 	return &configv1.Network{
@@ -286,6 +298,59 @@ func TestMergeUserSystemNoProxy(t *testing.T) {
 			want: ".cluster.local,.svc,.us-west-2.compute.internal,10.128.0.0/14,127.0.0.1," +
 				"169.254.169.254,172.30.0.0/16,api-int.test.cluster.com,localhost",
 			wantErr: false,
+		},
+		{name: "valid proxy config with azure public cloud",
+			args: args{
+				proxy:   proxyConfig(),
+				infra:   azureInfraConfig(configv1.AzurePublicCloud, "", "test.cluster.com"),
+				network: netConfig("10.128.0.0/14", []string{"172.30.0.0/16"}),
+				cluster: cfgMapWithInstallConfig(cfgMapKey, cfgMapData),
+			},
+			want: ".cluster.local,.svc,10.0.0.0/16,10.128.0.0/14,127.0.0.1,169.254.169.254,172.30.0.0/16," +
+				"api-int.test.cluster.com,localhost",
+			wantErr: false,
+		},
+		{name: "valid proxy config with azure us government cloud",
+			args: args{
+				proxy:   proxyConfig(),
+				infra:   azureInfraConfig(configv1.AzureUSGovernmentCloud, "", "test.cluster.com"),
+				network: netConfig("10.128.0.0/14", []string{"172.30.0.0/16"}),
+				cluster: cfgMapWithInstallConfig(cfgMapKey, cfgMapData),
+			},
+			want: ".cluster.local,.svc,10.0.0.0/16,10.128.0.0/14,127.0.0.1,168.63.129.16,169.254.169.254,172.30.0.0/16," +
+				"api-int.test.cluster.com,localhost",
+			wantErr: false,
+		},
+		{name: "valid proxy config with azure stack cloud",
+			args: args{
+				proxy:   proxyConfig(),
+				infra:   azureInfraConfig(configv1.AzureStackCloud, "https://management.local.azurestack.external", "test.cluster.com"),
+				network: netConfig("10.128.0.0/14", []string{"172.30.0.0/16"}),
+				cluster: cfgMapWithInstallConfig(cfgMapKey, cfgMapData),
+			},
+			want: ".cluster.local,.svc,10.0.0.0/16,10.128.0.0/14,127.0.0.1,168.63.129.16,169.254.169.254,172.30.0.0/16," +
+				"api-int.test.cluster.com,localhost,management.local.azurestack.external",
+			wantErr: false,
+		},
+		{name: "valid proxy config with azure ussec cloud",
+			args: args{
+				proxy:   proxyConfig(),
+				infra:   azureInfraConfig(configv1.AzureUSSecCloud, "https://management.azure.example.scloud/", "test.cluster.com"),
+				network: netConfig("10.128.0.0/14", []string{"172.30.0.0/16"}),
+				cluster: cfgMapWithInstallConfig(cfgMapKey, cfgMapData),
+			},
+			want: ".cluster.local,.svc,10.0.0.0/16,10.128.0.0/14,127.0.0.1,168.63.129.16,169.254.169.254,172.30.0.0/16," +
+				"api-int.test.cluster.com,localhost,management.azure.example.scloud",
+			wantErr: false,
+		},
+		{name: "invalid azure arm endpoint",
+			args: args{
+				proxy:   proxyConfig(),
+				infra:   azureInfraConfig(configv1.AzureUSSecCloud, "://management.azure.example.scloud", "test.cluster.com"),
+				network: netConfig("10.128.0.0/14", []string{"172.30.0.0/16"}),
+				cluster: cfgMapWithInstallConfig(cfgMapKey, cfgMapData),
+			},
+			wantErr: true,
 		},
 	}
 	for _, tt := range tests {
