@@ -53,17 +53,18 @@ func (r *ReconcileOperConfig) probeMTU(ctx context.Context, oc *operv1.Network, 
 		return 0, err
 	}
 
-	// cm doesn't exist, create Job
-	err = r.deployMTUProber(ctx, oc, infra)
-	if err != nil {
-		return 0, fmt.Errorf("failed to deploy mtu prober: %w", err)
-	}
 	r.mtuProberCleanedUp = false
 	defer func() {
 		if err := r.deleteMTUProber(ctx, infra); err != nil {
 			klog.Errorf("Failed to clean up mtu prober: %v", err)
 		}
 	}()
+
+	// cm doesn't exist, create Job
+	err = r.deployMTUProber(ctx, oc, infra)
+	if err != nil {
+		return 0, fmt.Errorf("failed to deploy mtu prober: %w", err)
+	}
 
 	klog.Info("MTU prober deployed, waiting for result ConfigMap")
 
