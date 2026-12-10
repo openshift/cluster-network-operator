@@ -52,10 +52,11 @@ When an install proceeds, CNO applies, in order:
 
 1. The OLM resources in `bindata/observability/07-observability-operator.yaml`:
    an `openshift-netobserv-operator` `Namespace`, an `OperatorGroup`, and a `Subscription`
-   (`installPlanApproval: Automatic`, channel `stable`, from `redhat-operators`).
-   The namespace CNO creates is tagged with the
-   `network.operator.openshift.io/created-by-cno` annotation. The catalog the
-   `Subscription` resolves against can be redirected for testing; see
+   (`installPlanApproval: Automatic`). The namespace CNO creates is tagged with
+   the `network.operator.openshift.io/created-by-cno` annotation. The catalog
+   and channel the `Subscription` resolves against are **temporarily defaulted
+   to the Network Observability CI build** rather than `redhat-operators` /
+   `stable`; see
    [Testing against a Network Observability CI build](#testing-against-a-network-observability-ci-build).
 2. Once the operator has installed the `FlowCollector` CRD, the default
    `FlowCollector` named `cluster` is created from `bindata/observability/08-flowcollector.yaml`.
@@ -206,24 +207,38 @@ first if it exists.
 
 ## Testing against a Network Observability CI build
 
-By default CNO subscribes to the released operator: `redhat-operators`, channel
-`stable`. For testing the install path against unreleased NOO code, three
-environment variables on the CNO process redirect the `Subscription` at another
-catalog. Unset, they reproduce the shipped behavior exactly.
+> [!WARNING]
+> **The defaults are currently flipped to the CI build, and must be reverted
+> before release.** Out of the box CNO now creates a `netobserv-dev-catalog`
+> `CatalogSource` serving
+> `quay.io/netobserv/network-observability-operator-catalog:v0.0.0-sha-main`
+> and subscribes to its `latest` channel, rather than installing the released
+> operator from `redhat-operators`. That is an unsigned community build from a
+> rolling tag, rebuilt on every merge to netobserv `main`.
+>
+> To restore the shipped behavior, revert the `TEMPORARY -- DO NOT SHIP` block
+> in `pkg/controller/observability/observability_controller.go`, which sets
+> `defaultCatalogImage`, `defaultCatalogSource` and `defaultChannel`. There is
+> no runtime way to turn it off: with a catalog image defaulted, an unset and an
+> empty `NETOBSERV_CATALOG_IMAGE` cannot be told apart.
 
-| Env var | Default | Effect |
-| --- | --- | --- |
-| `NETOBSERV_CATALOG_SOURCE` | `redhat-operators` | `Subscription` `spec.source` |
-| `NETOBSERV_SUBSCRIPTION_CHANNEL` | `stable` | `Subscription` `spec.channel` |
-| `NETOBSERV_CATALOG_IMAGE` | *(empty)* | When set, CNO also **creates** a `CatalogSource` by that name in `openshift-marketplace` serving this image, from `bindata/observability/06-catalog-source.yaml` |
+Three environment variables on the CNO process control which catalog the
+`Subscription` resolves against.
+
+| Env var | Default (temporary) | Default (on revert) | Effect |
+| --- | --- | --- | --- |
+| `NETOBSERV_CATALOG_SOURCE` | `netobserv-dev-catalog` | `redhat-operators` | `Subscription` `spec.source` |
+| `NETOBSERV_SUBSCRIPTION_CHANNEL` | `latest` | `stable` | `Subscription` `spec.channel` |
+| `NETOBSERV_CATALOG_IMAGE` | `...-catalog:v0.0.0-sha-main` | *(empty)* | When non-empty, CNO also **creates** a `CatalogSource` named by `NETOBSERV_CATALOG_SOURCE` in `openshift-marketplace` serving this image, from `bindata/observability/06-catalog-source.yaml` |
 
 They are deliberately **not** declared on the CNO deployment in `manifests/`:
 they are a test knob, not supported configuration.
 
-Setting `NETOBSERV_CATALOG_IMAGE` while `NETOBSERV_CATALOG_SOURCE` is still
-`redhat-operators` is rejected with the `InvalidCatalogConfig` condition, since
-CNO would otherwise overwrite the cluster's own `redhat-operators` catalog and
-break every other operator on it.
+A catalog image combined with a `NETOBSERV_CATALOG_SOURCE` naming one of the
+catalogs the cluster ships (`redhat-operators`, `certified-operators`,
+`community-operators`, `redhat-marketplace`) is rejected with the
+`InvalidCatalogConfig` condition: CNO would otherwise overwrite that catalog and
+break every other operator on the cluster.
 
 ### What NetObserv CI publishes
 
