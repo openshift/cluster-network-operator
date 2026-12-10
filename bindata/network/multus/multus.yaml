@@ -144,11 +144,14 @@ spec:
       hostPID: true
       nodeSelector:
         kubernetes.io/os: linux
+      # Own both fields in server-side apply so rollback can clear the account reference.
 {{ if .NETWORK_NODE_IDENTITY_ENABLE }}
       serviceAccountName: multus-node-identity
+      serviceAccount: multus-node-identity
 {{ else }}
       # Network node identity disabled, use service account with permissions
       serviceAccountName: multus
+      serviceAccount: multus
 {{ end }}
       priorityClassName: "system-node-critical"
       tolerations:
