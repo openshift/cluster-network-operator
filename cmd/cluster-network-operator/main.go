@@ -17,13 +17,13 @@ import (
 	libgoclient "github.com/openshift/library-go/pkg/config/client"
 	"github.com/openshift/library-go/pkg/controller/controllercmd"
 	"github.com/openshift/library-go/pkg/crypto"
+	"github.com/openshift/library-go/pkg/operator/configobserver/featuregates"
 	"github.com/openshift/library-go/pkg/operator/events"
 	"github.com/openshift/library-go/pkg/serviceability"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	"k8s.io/apiserver/pkg/server"
 	_ "k8s.io/client-go/plugin/pkg/client/auth/gcp"
-	"k8s.io/client-go/rest"
 	utilflag "k8s.io/component-base/cli/flag"
 	"k8s.io/component-base/logs"
 	"k8s.io/klog/v2"
@@ -131,8 +131,22 @@ func startControllerWithTLSCustomization(ctx context.Context, cmdcfg *controller
 		config.ServingInfo.BindAddress = bindAddress
 	}
 
-	// Customize TLS settings based on cluster profile
-	if err := applyClusterTLSProfile(ctx, config, kubeConfigFile, inClusterClientName, extraClusters); err != nil {
+	restConfig, err := libgoclient.GetKubeConfigOrInClusterConfig(kubeConfigFile, nil)
+	if err != nil {
+		return fmt.Errorf("failed to build kubeconfig: %w", err)
+	}
+
+	client, err := cnoclient.NewClient(restConfig, restConfig, inClusterClientName, extraClusters)
+	if err != nil {
+		return fmt.Errorf("failed to create CNO client: %w", err)
+	}
+
+	featureGateAccessor, err := operator.StartFeatureGateAccessor(ctx, client)
+	if err != nil {
+		return fmt.Errorf("failed to start feature gate accessor: %w", err)
+	}
+
+	if err := applyClusterTLSProfile(ctx, config, client, featureGateAccessor); err != nil {
 		return fmt.Errorf("failed to apply cluster TLS profile: %w", err)
 	}
 
@@ -150,7 +164,7 @@ func startControllerWithTLSCustomization(ctx context.Context, cmdcfg *controller
 	// Create startFunc that passes the cancel function to RunOperator
 	// The TLS controller will call cancel() when TLS profile changes are detected
 	startFunc := func(ctx context.Context, controllerConfig *controllercmd.ControllerContext) error {
-		return operator.RunOperator(ctx, controllerConfig, inClusterClientName, extraClusters, cancel)
+		return operator.RunOperator(ctx, controllerConfig, inClusterClientName, extraClusters, featureGateAccessor, cancel)
 	}
 
 	// Build the controller with our customized ServingInfo
@@ -168,30 +182,20 @@ func startControllerWithTLSCustomization(ctx context.Context, cmdcfg *controller
 }
 
 // applyClusterTLSProfile fetches the cluster's TLS security profile and applies it to the config
-func applyClusterTLSProfile(ctx context.Context, config *operatorv1alpha1.GenericOperatorConfig, kubeConfigFile string, inClusterClientName string, extraClusters map[string]string) error {
-	restConfig, err := libgoclient.GetKubeConfigOrInClusterConfig(kubeConfigFile, nil)
-	if err != nil {
-		return fmt.Errorf("failed to build kubeconfig: %w", err)
-	}
-
-	// Create protoConfig for performance (used by kubernetes.Interface)
-	protoConfig := rest.CopyConfig(restConfig)
-	protoConfig.AcceptContentTypes = "application/vnd.kubernetes.protobuf,application/json"
-	protoConfig.ContentType = "application/vnd.kubernetes.protobuf"
-
-	client, err := cnoclient.NewClient(restConfig, protoConfig, inClusterClientName, extraClusters)
-	if err != nil {
-		return fmt.Errorf("failed to create CNO client: %w", err)
-	}
-
+func applyClusterTLSProfile(ctx context.Context, config *operatorv1alpha1.GenericOperatorConfig, client cnoclient.Client, featureGateAccessor featuregates.FeatureGateAccess) error {
 	// Fetch HostedControlPlane for HyperShift (if applicable)
 	hcp, err := hypershift.GetHostedControlPlane(ctx, client)
 	if err != nil {
 		return fmt.Errorf("failed to get HostedControlPlane: %w", err)
 	}
 
+	featureGates, err := featureGateAccessor.CurrentFeatureGates()
+	if err != nil {
+		return fmt.Errorf("failed to get feature gates: %w", err)
+	}
+
 	// Fetch TLS profile using network.GetTLSProfile (handles both standalone and HyperShift)
-	tlsProfile, err := network.GetTLSProfile(ctx, client, hcp)
+	tlsProfile, err := network.GetTLSProfile(ctx, client, hcp, featureGates)
 	if err != nil {
 		return fmt.Errorf("failed to get TLS profile: %w", err)
 	}
