@@ -44,9 +44,9 @@ const (
 	OneYear = 365 * 24 * time.Hour
 )
 
-var pkiProvider pki.PKIProfileProvider
+var pkiProvider pki.ConfigProvider
 
-func SetPKIProfileProvider(p pki.PKIProfileProvider) {
+func SetPKIProfileProvider(p pki.ConfigProvider) {
 	pkiProvider = p
 }
 
@@ -77,7 +77,7 @@ var _ reconcile.Reconciler = &PKIReconciler{}
 // PKIReconciler manages the creation of one or more key + CA bundles
 type PKIReconciler struct {
 	mgr       manager.Manager
-	clientset *kubernetes.Clientset
+	clientset kubernetes.Interface
 	status    *statusmanager.StatusManager
 
 	// one PKI per CA
@@ -89,7 +89,7 @@ type PKIReconciler struct {
 
 	// pkiProfileProvider is non-nil when the ConfigurablePKI feature gate is
 	// enabled. It provides the PKI profile for certificate key configuration.
-	pkiProfileProvider pki.PKIProfileProvider
+	pkiProfileProvider pki.ConfigProvider
 }
 
 // ResyncPeriod is the periodic resync interval.
@@ -99,7 +99,7 @@ var ResyncPeriod = 5 * time.Minute
 
 // newPKIReconciler creates the toplevel reconciler that receives PKI updates
 // and configures the CertRotationController accordingly
-func newPKIReconciler(mgr manager.Manager, status *statusmanager.StatusManager, featureGates featuregates.FeatureGate, pkiProfileProvider pki.PKIProfileProvider) (reconcile.Reconciler, error) {
+func newPKIReconciler(mgr manager.Manager, status *statusmanager.StatusManager, featureGates featuregates.FeatureGate, pkiProfileProvider pki.ConfigProvider) (reconcile.Reconciler, error) {
 	clientset, err := kubernetes.NewForConfig(mgr.GetConfig())
 	if err != nil {
 		return nil, err
@@ -190,7 +190,7 @@ type operatorPKI struct {
 }
 
 // newPKI creates a CertRotationController for the supplied configuration
-func newPKI(config *netopv1.OperatorPKI, clientset *kubernetes.Clientset, certDuration time.Duration, pkiProfileProvider pki.PKIProfileProvider) *operatorPKI {
+func newPKI(config *netopv1.OperatorPKI, clientset kubernetes.Interface, certDuration time.Duration, pkiProfileProvider pki.ConfigProvider) *operatorPKI {
 	spec := config.Spec
 
 	// Ugly: the existing cache + informers used as part of the controller-manager
@@ -212,14 +212,14 @@ func newPKI(config *netopv1.OperatorPKI, clientset *kubernetes.Clientset, certDu
 			AdditionalAnnotations: certrotation.AdditionalAnnotations{
 				JiraComponent: names.ClusterNetworkOperatorJiraComponent,
 			},
-			CertificateName:    "network.signer",
-			PKIProfileProvider: pkiProfileProvider,
-			Validity:           10 * OneYear,
-			Refresh:            9 * OneYear,
-			Informer:           inf.Core().V1().Secrets(),
-			Lister:             inf.Core().V1().Secrets().Lister(),
-			Client:             clientset.CoreV1(),
-			EventRecorder:      &eventrecorder.LoggingRecorder{},
+			CertificateName:   "openshift.io/network.ca",
+			PKIConfigProvider: pkiProfileProvider,
+			Validity:          10 * OneYear,
+			Refresh:           9 * OneYear,
+			Informer:          inf.Core().V1().Secrets(),
+			Lister:            inf.Core().V1().Secrets().Lister(),
+			Client:            clientset.CoreV1(),
+			EventRecorder:     &eventrecorder.LoggingRecorder{},
 		},
 		certrotation.CABundleConfigMap{
 			Namespace: config.Namespace,
@@ -238,10 +238,10 @@ func newPKI(config *netopv1.OperatorPKI, clientset *kubernetes.Clientset, certDu
 			AdditionalAnnotations: certrotation.AdditionalAnnotations{
 				JiraComponent: names.ClusterNetworkOperatorJiraComponent,
 			},
-			CertificateName:    "network.peer",
-			PKIProfileProvider: pkiProfileProvider,
-			Validity:           certDuration,
-			Refresh:            certDuration / 2,
+			CertificateName:   "openshift.io/network.peer",
+			PKIConfigProvider: pkiProfileProvider,
+			Validity:          certDuration,
+			Refresh:           certDuration / 2,
 			CertCreator: &certrotation.PeerRotation{
 				Hostnames: func() []string { return []string{spec.TargetCert.CommonName} },
 				UserInfo:  &user.DefaultInfo{Name: spec.TargetCert.CommonName},
