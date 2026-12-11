@@ -13,6 +13,7 @@ import (
 	configinformers "github.com/openshift/client-go/config/informers/externalversions"
 	"github.com/openshift/library-go/pkg/controller/controllercmd"
 	"github.com/openshift/library-go/pkg/operator/configobserver/featuregates"
+	"github.com/openshift/library-go/pkg/operator/events"
 	"github.com/openshift/library-go/pkg/operator/loglevel"
 	"github.com/openshift/library-go/pkg/operator/management"
 	"github.com/openshift/library-go/pkg/operator/managementstatecontroller"
@@ -24,6 +25,7 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/klog/v2"
+	"k8s.io/utils/clock"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	cnoclient "github.com/openshift/cluster-network-operator/pkg/client"
@@ -51,8 +53,60 @@ type Operator struct {
 
 var logger = klog.NewKlogr()
 
+// StartFeatureGateAccessor starts watching the cluster feature gates and waits up to
+// one minute for the initial observation.
+func StartFeatureGateAccessor(ctx context.Context, client cnoclient.Client) (featuregates.FeatureGateAccess, error) {
+	klog.Infof("Fetching cluster feature gates...")
+	kubeConfig := client.Default().Config()
+	configClient, err := configclient.NewForConfig(kubeConfig)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create config client for feature gates: %w", err)
+	}
+	configInformers := configinformers.NewSharedInformerFactory(configClient, 10*time.Minute)
+	desiredVersion := os.Getenv("RELEASE_VERSION")
+	missingVersion := "0.0.1-snapshot"
+
+	kubeClient := client.Default().Kubernetes()
+	controllerRef, err := events.GetControllerReferenceForCurrentPod(ctx, kubeClient, names.AppliedNamespace, nil)
+	if err != nil {
+		klog.Warningf("unable to get owner reference, falling back to namespace: %v", err)
+	}
+
+	eventRecorder := events.NewKubeRecorderWithOptions(
+		kubeClient.CoreV1().Events(names.AppliedNamespace),
+		events.RecommendedClusterSingletonCorrelatorOptions(),
+		"network-operator",
+		controllerRef,
+		clock.RealClock{},
+	)
+
+	featureGateAccessor := featuregates.NewFeatureGateAccess(
+		desiredVersion,
+		missingVersion,
+		configInformers.Config().V1().ClusterVersions(),
+		configInformers.Config().V1().FeatureGates(),
+		eventRecorder,
+	)
+
+	go featureGateAccessor.Run(ctx)
+	go configInformers.Start(wait.NeverStop)
+	klog.Infof("Waiting for feature gates initialization...")
+	select {
+	case <-featureGateAccessor.InitialFeatureGatesObserved():
+		featureGates, err := featureGateAccessor.CurrentFeatureGates()
+		if err != nil {
+			return nil, fmt.Errorf("failed to get current feature gates: %w", err)
+		}
+		klog.Infof("FeatureGates initialized: knownFeatureGates=%v", featureGates.KnownFeatures())
+	case <-time.After(1 * time.Minute):
+		return nil, fmt.Errorf("timed out waiting for FeatureGate detection")
+	}
+
+	return featureGateAccessor, nil
+}
+
 func RunOperator(ctx context.Context, controllerConfig *controllercmd.ControllerContext, inClusterClientName string,
-	extraClusters map[string]string, triggerRestart context.CancelFunc) error {
+	extraClusters map[string]string, featureGateAccessor featuregates.FeatureGateAccess, triggerRestart context.CancelFunc) error {
 	o := &Operator{}
 
 	var err error
@@ -109,47 +163,20 @@ func RunOperator(ctx context.Context, controllerConfig *controllercmd.Controller
 	o.StatusManager = statusmanager.New(o.client, "network", cluster)
 	defer utilruntime.HandleCrash(o.StatusManager.SetDegradedOnPanicAndCrash)
 
-	klog.Infof("Fetching cluster feature gates...")
-	kubeConfig := o.client.Default().Config()
-	configClient, err := configclient.NewForConfig(kubeConfig)
-	if err != nil {
-		return err
-	}
-	configInformers := configinformers.NewSharedInformerFactory(configClient, 10*time.Minute)
-	desiredVersion := os.Getenv("RELEASE_VERSION")
-	missingVersion := "0.0.1-snapshot"
-
-	featureGateAccessor := featuregates.NewFeatureGateAccess(
-		desiredVersion, missingVersion,
-		configInformers.Config().V1().ClusterVersions(), configInformers.Config().V1().FeatureGates(),
-		controllerConfig.EventRecorder,
-	)
-
-	go featureGateAccessor.Run(ctx)
-	go configInformers.Start(wait.NeverStop)
-	klog.Infof("Waiting for feature gates initialization...")
-	select {
-	case <-featureGateAccessor.InitialFeatureGatesObserved():
-		featureGates, err := featureGateAccessor.CurrentFeatureGates()
-		if err != nil {
-			return err
-		} else {
-			klog.Infof("FeatureGates initialized: knownFeatureGates=%v", featureGates.KnownFeatures())
-		}
-	case <-time.After(1 * time.Minute):
-		return fmt.Errorf("timed out waiting for FeatureGate detection")
-	}
-
 	featureGates, err := featureGateAccessor.CurrentFeatureGates()
 	if err != nil {
 		return err
 	}
 
 	// Set up PKI profile provider if ConfigurablePKI is enabled.
-	// Register the PKI informer on the existing configInformers factory
-	// (already started above) and wait for cache sync.
+	// Register the PKI informer on a configInformers factory and wait for cache sync.
 	var pkiProfileProvider pkipkg.PKIProfileProvider
 	if featureGates.Enabled(features.FeatureGateConfigurablePKI) {
+		configClient, err := configclient.NewForConfig(o.client.Default().Config())
+		if err != nil {
+			return fmt.Errorf("failed to create config client for PKI informer: %w", err)
+		}
+		configInformers := configinformers.NewSharedInformerFactory(configClient, 10*time.Minute)
 		configInformers.Config().V1alpha1().PKIs().Informer()
 		configInformers.Start(wait.NeverStop)
 		syncCtx, cancel := context.WithTimeout(ctx, 1*time.Minute)

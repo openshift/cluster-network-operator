@@ -7,6 +7,7 @@ import (
 	"github.com/openshift/cluster-network-operator/pkg/bootstrap"
 	cnoclient "github.com/openshift/cluster-network-operator/pkg/client"
 	"github.com/openshift/cluster-network-operator/pkg/platform"
+	"github.com/openshift/library-go/pkg/operator/configobserver/featuregates"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
@@ -15,7 +16,7 @@ import (
 )
 
 // Bootstrap creates resources required by the network plugin on the cloud.
-func Bootstrap(ctx context.Context, conf *operv1.Network, client cnoclient.Client) (*bootstrap.BootstrapResult, error) {
+func Bootstrap(ctx context.Context, conf *operv1.Network, client cnoclient.Client, featureGates featuregates.FeatureGate) (*bootstrap.BootstrapResult, error) {
 	out := &bootstrap.BootstrapResult{}
 
 	infraStatus, err := platform.InfraStatus(ctx, client)
@@ -34,7 +35,7 @@ func Bootstrap(ctx context.Context, conf *operv1.Network, client cnoclient.Clien
 
 	out.IPTablesAlerter = iptablesAlerterBootstrap(ctx, client.ClientFor("").CRClient())
 
-	out.TLSProfile, err = GetTLSProfile(ctx, client, infraStatus.HostedControlPlane)
+	out.TLSProfile, err = GetTLSProfile(ctx, client, infraStatus.HostedControlPlane, featureGates)
 	if err != nil {
 		return nil, err
 	}

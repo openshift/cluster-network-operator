@@ -7,17 +7,27 @@ import (
 	"testing"
 
 	configv1 "github.com/openshift/api/config/v1"
+	apifeatures "github.com/openshift/api/features"
 	operv1 "github.com/openshift/api/operator/v1"
 	fakeclient "github.com/openshift/cluster-network-operator/pkg/client/fake"
 	"github.com/openshift/cluster-network-operator/pkg/hypershift"
 	"github.com/openshift/cluster-network-operator/pkg/names"
 	"github.com/openshift/cluster-network-operator/pkg/network"
 	openshifttls "github.com/openshift/controller-runtime-common/pkg/tls"
+	"github.com/openshift/library-go/pkg/operator/configobserver/featuregates"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	uns "k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	crclient "sigs.k8s.io/controller-runtime/pkg/client"
 )
+
+func tlsGroupPreferencesGate(enabled bool) featuregates.FeatureGate {
+	gate := []configv1.FeatureGateName{apifeatures.FeatureGateTLSGroupPreferences}
+	if enabled {
+		return featuregates.NewFeatureGate(gate, nil)
+	}
+	return featuregates.NewFeatureGate(nil, gate)
+}
 
 func TestBootstrap(t *testing.T) {
 	// Base setup - runs for all tests
@@ -69,6 +79,7 @@ func TestBootstrap(t *testing.T) {
 								"TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", // IANA name
 								"ECDHE-ECDSA-CHACHA20-POLY1305",         // OpenSSL name
 							},
+							Groups: []configv1.TLSGroup{configv1.TLSGroupX25519, configv1.TLSGroupSecP256r1},
 						},
 					},
 				},
@@ -78,7 +89,7 @@ func TestBootstrap(t *testing.T) {
 
 		t.Run("should set the TLS profile info from the APIServer CR", func(t *testing.T) {
 			client := fakeclient.NewFakeClient(clientObjs...)
-			result, err := network.Bootstrap(t.Context(), baseOperConfig, client)
+			result, err := network.Bootstrap(t.Context(), baseOperConfig, client, tlsGroupPreferencesGate(true))
 			if err != nil {
 				t.Fatalf("Bootstrap failed: %v", err)
 			}
@@ -101,6 +112,24 @@ func TestBootstrap(t *testing.T) {
 				t.Errorf("Expected adherence %v, got %v",
 					configv1.TLSAdherencePolicyLegacyAdheringComponentsOnly,
 					result.TLSProfile.Adherence)
+			}
+
+			expectedGroups := []configv1.TLSGroup{configv1.TLSGroupX25519, configv1.TLSGroupSecP256r1}
+			if !reflect.DeepEqual(result.TLSProfile.Spec.Groups, expectedGroups) {
+				t.Errorf("Expected groups %v, got %v", expectedGroups, result.TLSProfile.Spec.Groups)
+			}
+		})
+
+		t.Run("should drop the TLS groups when the TLSGroupPreferences feature gate is disabled", func(t *testing.T) {
+			client := fakeclient.NewFakeClient(clientObjs...)
+			result, err := network.Bootstrap(t.Context(), baseOperConfig, client, tlsGroupPreferencesGate(false))
+			if err != nil {
+				t.Fatalf("Bootstrap failed: %v", err)
+			}
+
+			if len(result.TLSProfile.Spec.Groups) != 0 {
+				t.Errorf("Expected groups to be empty with the TLSGroupPreferences gate disabled, got %v",
+					result.TLSProfile.Spec.Groups)
 			}
 		})
 	})
@@ -152,7 +181,7 @@ func TestBootstrap(t *testing.T) {
 					t.Fatalf("Failed to create HostedControlPlane: %v", err)
 				}
 
-				result, err := network.Bootstrap(t.Context(), baseOperConfig, client)
+				result, err := network.Bootstrap(t.Context(), baseOperConfig, client, tlsGroupPreferencesGate(true))
 				if err != nil {
 					t.Fatalf("Bootstrap failed: %v", err)
 				}
@@ -195,7 +224,7 @@ func TestBootstrap(t *testing.T) {
 					t.Fatalf("Failed to create HostedControlPlane: %v", err)
 				}
 
-				result, err := network.Bootstrap(t.Context(), baseOperConfig, client)
+				result, err := network.Bootstrap(t.Context(), baseOperConfig, client, tlsGroupPreferencesGate(true))
 				if err != nil {
 					t.Fatalf("Bootstrap failed: %v", err)
 				}
