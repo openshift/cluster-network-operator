@@ -381,7 +381,7 @@ func (r *ReconcileOperConfig) Reconcile(ctx context.Context, request reconcile.R
 	}
 
 	// Bootstrap any resources
-	bootstrapResult, err := network.Bootstrap(ctx, newOperConfig, r.client)
+	bootstrapResult, err := network.Bootstrap(ctx, newOperConfig, r.client, r.featureGates)
 	if err != nil {
 		log.Printf("Failed to reconcile platform networking resources: %v", err)
 		r.status.MaybeSetDegraded(ctx, statusmanager.OperatorConfig, "BootstrapError",
