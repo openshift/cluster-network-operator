@@ -187,12 +187,28 @@ func (r *ReconcileProxyConfig) validateSystemTrustBundle(trustBundle string) ([]
 	return bundleData, nil
 }
 
+// redactProxyURL returns a proxy URL string safe for logs and errors.
+// Userinfo is redacted when the URL parses; otherwise a placeholder is used
+// so unparseable input cannot leak credentials into messages.
+func redactProxyURL(proxy string) string {
+	u, err := url.Parse(proxy)
+	if err != nil || u.Host == "" && u.Scheme == "" {
+		// url.Parse rarely fails; still avoid echoing raw input that may
+		// contain userinfo-like substrings.
+		if strings.Contains(proxy, "@") {
+			return "<redacted-proxy-url>"
+		}
+		return proxy
+	}
+	return u.Redacted()
+}
+
 // validateReadinessEndpoint validates endpoint using proxy. If caBundle
 // is not nil, TLS is used for the probe with caBundle as the cert pool.
 func validateReadinessEndpoint(ctx context.Context, caBundle []*x509.Certificate, proxy, endpoint string) error {
 	proxyURL, err := url.Parse(proxy)
 	if err != nil {
-		return fmt.Errorf("failed to parse proxy url '%s': %w", proxy, err)
+		return fmt.Errorf("failed to parse proxy url '%s': %w", redactProxyURL(proxy), err)
 	}
 
 	endpointURL, err := url.Parse(endpoint)
@@ -271,13 +287,13 @@ func runReadinessProbe(ctx context.Context, caBundle []*x509.Certificate, proxyU
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
 	if err != nil {
 		return fmt.Errorf("failed to create request for '%s' using proxy '%s': %w", endpoint.String(),
-			proxyURL.String(), err)
+			proxyURL.Redacted(), err)
 	}
 
 	resp, err := client.Do(request)
 	if err != nil {
 		return fmt.Errorf("endpoint probe failed for endpoint '%s' using proxy '%s': %w",
-			endpoint.String(), proxyURL.String(), err)
+			endpoint.String(), proxyURL.Redacted(), err)
 	}
 	defer resp.Body.Close()
 
@@ -286,5 +302,5 @@ func runReadinessProbe(ctx context.Context, caBundle []*x509.Certificate, proxyU
 	}
 
 	return fmt.Errorf("endpoint probe failed with statuscode '%d' for endpoint '%s' using proxy '%s' ",
-		resp.StatusCode, endpoint.String(), proxyURL.String())
+		resp.StatusCode, endpoint.String(), proxyURL.Redacted())
 }
