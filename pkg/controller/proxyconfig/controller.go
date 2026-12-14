@@ -243,8 +243,16 @@ func (r *ReconcileProxyConfig) reconcileProxy(ctx context.Context, proxyConfig *
 				clusterConfig.Name, err))
 		return nil, fmt.Errorf("failed to get configmap '%s/%s': %w", clusterConfig.Namespace, clusterConfig.Name, err)
 	}
+	noProxy, err := computeNoProxy(proxyConfig, infraConfig, netConfig, clusterConfig)
+	if err != nil {
+		log.Printf("Could not compute noProxy for proxy '%s': %v", proxyConfig.Name, err)
+		r.status.MaybeSetDegraded(ctx, statusmanager.ProxyConfig, "StatusError",
+			fmt.Sprintf("Could not update proxy '%s' status: %v", proxyConfig.Name, err))
+		return nil, fmt.Errorf("failed to compute noProxy for proxy '%s': %w", names.ProxyConfig, err)
+	}
+
 	// Update proxy status.
-	if err := r.syncProxyStatus(ctx, proxyConfig, infraConfig, netConfig, clusterConfig); err != nil {
+	if err := r.syncProxyStatus(ctx, proxyConfig, noProxy); err != nil {
 		log.Printf("Could not sync proxy '%s' status: %v", proxyConfig.Name, err)
 		r.status.MaybeSetDegraded(ctx, statusmanager.ProxyConfig, "StatusError",
 			fmt.Sprintf("Could not update proxy '%s' status: %v", proxyConfig.Name, err))

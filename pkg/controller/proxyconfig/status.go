@@ -10,23 +10,26 @@ import (
 	corev1 "k8s.io/api/core/v1"
 )
 
+// computeNoProxy returns the noProxy value that should be published for the
+// given Proxy, merging user-supplied entries with platform-required ones.
+func computeNoProxy(proxy *configv1.Proxy, infra *configv1.Infrastructure, network *configv1.Network, cluster *corev1.ConfigMap) (string, error) {
+	if !isSpecNoProxySet(&proxy.Spec) && !isSpecHTTPProxySet(&proxy.Spec) && !isSpecHTTPSProxySet(&proxy.Spec) {
+		return "", nil
+	}
+	if proxy.Spec.NoProxy == noProxyWildcard {
+		return proxy.Spec.NoProxy, nil
+	}
+	noProxy, err := proxyconfig.MergeUserSystemNoProxy(proxy, infra, network, cluster)
+	if err != nil {
+		return "", fmt.Errorf("failed to merge user/system noProxy settings: %w", err)
+	}
+	return noProxy, nil
+}
+
 // syncProxyStatus computes the current status of proxy and
 // updates status of any changes since last sync.
-func (r *ReconcileProxyConfig) syncProxyStatus(ctx context.Context, proxy *configv1.Proxy, infra *configv1.Infrastructure, network *configv1.Network, cluster *corev1.ConfigMap) error {
-	var err error
-	var noProxy string
+func (r *ReconcileProxyConfig) syncProxyStatus(ctx context.Context, proxy *configv1.Proxy, noProxy string) error {
 	updated := proxy.DeepCopy()
-
-	if isSpecNoProxySet(&proxy.Spec) || isSpecHTTPProxySet(&proxy.Spec) || isSpecHTTPSProxySet(&proxy.Spec) {
-		if proxy.Spec.NoProxy == noProxyWildcard {
-			noProxy = proxy.Spec.NoProxy
-		} else {
-			noProxy, err = proxyconfig.MergeUserSystemNoProxy(proxy, infra, network, cluster)
-			if err != nil {
-				return fmt.Errorf("failed to merge user/system noProxy settings: %w", err)
-			}
-		}
-	}
 
 	updated.Status.HTTPProxy = proxy.Spec.HTTPProxy
 	updated.Status.HTTPSProxy = proxy.Spec.HTTPSProxy
