@@ -425,3 +425,31 @@ func TestLeftoverManagedSecretDeletedWithoutStatusReference(t *testing.T) {
 		t.Fatalf("expected leftover managed secret deleted, err=%v", err)
 	}
 }
+
+func TestHyperShiftSkipsCredentialsPublication(t *testing.T) {
+	t.Setenv("HYPERSHIFT", "true")
+	t.Setenv("HOSTED_CLUSTER_NAME", "test")
+
+	secret := credentialsSecret("proxy-creds", map[string][]byte{
+		"username": []byte("user"),
+		"password": []byte("pass"),
+	})
+	proxy := proxyWithSpec(configv1.ProxySpec{
+		HTTPProxy:         "http://proxy.example.com:3128",
+		CredentialsSecret: configv1.SecretNameReference{Name: "proxy-creds"},
+	})
+	client, reconciler := newProxyConfigReconciler(t, proxy, secret, networkWithClusterCIDR("10.128.0.0/14"), infrastructureWithAPIServer("api-int.example.com"))
+	reconcileProxyConfig(t, reconciler)
+
+	got := &corev1.Secret{}
+	if err := client.Get(context.Background(), names.ProxyCredentialsSecret(), got); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected no managed Secret publish on HyperShift, err=%v", err)
+	}
+	status := getProxyStatus(t, client)
+	if status.HTTPProxy != proxy.Spec.HTTPProxy {
+		t.Fatalf("expected status URLs still synced, got %+v", status)
+	}
+	if status.CredentialsSecret.Name != "" {
+		t.Fatalf("expected status.credentialsSecret left unset on HyperShift, got %q", status.CredentialsSecret.Name)
+	}
+}

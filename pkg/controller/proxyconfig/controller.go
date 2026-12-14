@@ -8,6 +8,7 @@ import (
 	configv1 "github.com/openshift/api/config/v1"
 	cnoclient "github.com/openshift/cluster-network-operator/pkg/client"
 	"github.com/openshift/cluster-network-operator/pkg/controller/statusmanager"
+	"github.com/openshift/cluster-network-operator/pkg/hypershift"
 	"github.com/openshift/cluster-network-operator/pkg/names"
 	"github.com/openshift/library-go/pkg/operator/configobserver/featuregates"
 
@@ -352,17 +353,24 @@ func (r *ReconcileProxyConfig) reconcileProxy(ctx context.Context, proxyConfig *
 		return nil, fmt.Errorf("failed to resolve proxy credentials for '%s': %w", proxyConfig.Name, err)
 	}
 
-	credentialsSecretName := ""
-	if resolved.secretMode {
-		// Publish the managed Secret before updating status so consumers that
-		// watch status.credentialsSecret never see a dangling reference.
-		if err := r.syncManagedProxyCredentialsSecret(ctx, resolved, noProxy); err != nil {
-			log.Printf("Could not sync managed proxy credentials secret for '%s': %v", proxyConfig.Name, err)
-			r.status.MaybeSetDegraded(ctx, statusmanager.ProxyConfig, "ProxyCredentialsSyncFailure",
-				fmt.Sprintf("Could not sync managed proxy credentials secret for '%s': %v", proxyConfig.Name, err))
-			return nil, fmt.Errorf("failed to sync managed proxy credentials secret: %w", err)
+	// HyperShift (CPO/HCCO) owns the guest managed Secret and status.credentialsSecret.
+	// CNO still validates (including readiness probes with Secret credentials) and
+	// syncs status URLs as today, but must not fight HCCO over the Secret publication.
+	publishCredentials := !hypershift.NewHyperShiftConfig().Enabled
+	credentialsSecretName := proxyConfig.Status.CredentialsSecret.Name
+	if publishCredentials {
+		credentialsSecretName = ""
+		if resolved.secretMode {
+			// Publish the managed Secret before updating status so consumers that
+			// watch status.credentialsSecret never see a dangling reference.
+			if err := r.syncManagedProxyCredentialsSecret(ctx, resolved, noProxy); err != nil {
+				log.Printf("Could not sync managed proxy credentials secret for '%s': %v", proxyConfig.Name, err)
+				r.status.MaybeSetDegraded(ctx, statusmanager.ProxyConfig, "ProxyCredentialsSyncFailure",
+					fmt.Sprintf("Could not sync managed proxy credentials secret for '%s': %v", proxyConfig.Name, err))
+				return nil, fmt.Errorf("failed to sync managed proxy credentials secret: %w", err)
+			}
+			credentialsSecretName = names.ProxyCredentialsSecretName
 		}
-		credentialsSecretName = names.ProxyCredentialsSecretName
 	}
 
 	// Update proxy status (spec URLs copied as-is; credentialsSecret set in Secret mode).
@@ -375,7 +383,7 @@ func (r *ReconcileProxyConfig) reconcileProxy(ctx context.Context, proxyConfig *
 
 	// Inline mode: after status no longer references the managed Secret, delete it.
 	// Also covers leftover Secrets when status already has no reference.
-	if !resolved.secretMode {
+	if publishCredentials && !resolved.secretMode {
 		if err := r.deleteManagedProxyCredentialsSecret(ctx); err != nil {
 			log.Printf("Could not delete managed proxy credentials secret for '%s': %v", proxyConfig.Name, err)
 			r.status.MaybeSetDegraded(ctx, statusmanager.ProxyConfig, "ProxyCredentialsSyncFailure",
