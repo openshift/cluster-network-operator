@@ -86,6 +86,51 @@ func TestReconcileUpdatesProxyStatusOnInfrastructureChange(t *testing.T) {
 	}
 }
 
+func TestEnqueueProxyCredentialsMapsToProxy(t *testing.T) {
+	reqs := enqueueProxyCredentials(t.Context(), &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "proxy-creds",
+			Namespace: names.ProxyCredentialsSourceNamespace,
+		},
+	})
+	if len(reqs) != 1 {
+		t.Fatalf("expected 1 request, got %d", len(reqs))
+	}
+	if reqs[0].NamespacedName != names.Proxy() {
+		t.Fatalf("expected request for %v, got %v", names.Proxy(), reqs[0].NamespacedName)
+	}
+}
+
+func TestOpenShiftConfigSecretRequestDoesNotUseTrustedCAPath(t *testing.T) {
+	// A raw openshift-config/<secret> request is treated as a trustedCA ConfigMap
+	// event and skipped when it is not the referenced trustedCA. Secret watches
+	// must remap via enqueueProxyCredentials so reconcile actually runs.
+	proxy := proxyWithSpec(configv1.ProxySpec{
+		HTTPProxy: "http://proxy.example.com:3128",
+	})
+	client, reconciler := newProxyConfigReconciler(t, proxy, networkWithClusterCIDR("10.128.0.0/14"), infrastructureWithAPIServer("api-int.example.com"))
+
+	_, err := reconciler.Reconcile(t.Context(), reconcile.Request{
+		NamespacedName: types.NamespacedName{
+			Namespace: names.ProxyCredentialsSourceNamespace,
+			Name:      "proxy-creds",
+		},
+	})
+	if err != nil {
+		t.Fatalf("reconcile returned error: %v", err)
+	}
+	status := getProxyStatus(t, client)
+	if status.HTTPProxy != "" {
+		t.Fatalf("raw openshift-config Secret request unexpectedly published status: %+v", status)
+	}
+
+	reconcileProxyConfig(t, reconciler)
+	status = getProxyStatus(t, client)
+	if status.HTTPProxy != proxy.Spec.HTTPProxy {
+		t.Fatalf("expected remapped Proxy reconcile to publish status, got %+v", status)
+	}
+}
+
 func TestReconcileWithNoProxy(t *testing.T) {
 	client, reconciler := newProxyConfigReconciler(
 		t,

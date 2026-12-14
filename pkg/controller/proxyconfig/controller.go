@@ -14,9 +14,14 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/fields"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/apimachinery/pkg/watch"
 	v1coreinformers "k8s.io/client-go/informers/core/v1"
+	"k8s.io/client-go/metadata"
 	"k8s.io/client-go/tools/cache"
 
 	crclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -27,18 +32,20 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 )
 
+var secretGVR = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "secrets"}
+
 // Add to the given Manager and start it when the Manager is started.
 func Add(mgr manager.Manager, status *statusmanager.StatusManager, c cnoclient.Client, _ featuregates.FeatureGate) error {
-	reconciler := newReconciler(status, c)
-	if reconciler == nil {
-		return fmt.Errorf("failed to create reconciler")
+	reconciler, err := newReconciler(status, c)
+	if err != nil {
+		return fmt.Errorf("failed to create reconciler: %w", err)
 	}
 
 	return add(mgr, reconciler)
 }
 
 // newReconciler returns a new reconcile.Reconciler
-func newReconciler(status *statusmanager.StatusManager, c cnoclient.Client) *ReconcileProxyConfig {
+func newReconciler(status *statusmanager.StatusManager, c cnoclient.Client) (*ReconcileProxyConfig, error) {
 	// Watch just the namespace that contains trusted-ca-bundle
 	cmInformer := v1coreinformers.NewConfigMapInformer(
 		c.Default().Kubernetes(),
@@ -46,15 +53,72 @@ func newReconciler(status *statusmanager.StatusManager, c cnoclient.Client) *Rec
 		0, // don't resync
 		cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
 
-	r := &ReconcileProxyConfig{
-		client:     c.Default().CRClient(),
-		status:     status,
-		cmInformer: cmInformer,
+	metaClient, err := metadata.NewForConfig(c.Default().Config())
+	if err != nil {
+		return nil, fmt.Errorf("failed to create metadata client for proxy credentials watches: %w", err)
 	}
 
-	c.Default().AddCustomInformer(cmInformer) // Tell the ClusterClient about this informer
+	// Metadata-only watch of Secrets in openshift-config. Contents are read with a
+	// live Get during reconcile so we do not cache every Secret in that namespace.
+	sourceSecretInformer := newSecretMetadataInformer(
+		metaClient,
+		names.ProxyCredentialsSourceNamespace,
+		nil,
+	)
 
-	return r
+	// Metadata-only watch of the managed proxy-credentials Secret (name-filtered)
+	// so CNO can repair external deletion or drift.
+	managedSecretInformer := newSecretMetadataInformer(
+		metaClient,
+		names.ProxyCredentialsSecretNamespace,
+		func(opts *metav1.ListOptions) {
+			opts.FieldSelector = fields.OneTermEqualSelector("metadata.name", names.ProxyCredentialsSecretName).String()
+		},
+	)
+
+	r := &ReconcileProxyConfig{
+		client:                c.Default().CRClient(),
+		status:                status,
+		cmInformer:            cmInformer,
+		sourceSecretInformer:  sourceSecretInformer,
+		managedSecretInformer: managedSecretInformer,
+	}
+
+	c.Default().AddCustomInformer(cmInformer)
+	c.Default().AddCustomInformer(sourceSecretInformer)
+	c.Default().AddCustomInformer(managedSecretInformer)
+
+	return r, nil
+}
+
+// newSecretMetadataInformer returns a PartialObjectMetadata informer for Secrets
+// in the given namespace. tweak may add field selectors; contents are not cached.
+func newSecretMetadataInformer(metaClient metadata.Interface, namespace string, tweak func(*metav1.ListOptions)) cache.SharedIndexInformer {
+	return cache.NewSharedIndexInformer(
+		&cache.ListWatch{
+			ListFunc: func(opts metav1.ListOptions) (runtime.Object, error) {
+				if tweak != nil {
+					tweak(&opts)
+				}
+				return metaClient.Resource(secretGVR).Namespace(namespace).List(context.TODO(), opts)
+			},
+			WatchFunc: func(opts metav1.ListOptions) (watch.Interface, error) {
+				if tweak != nil {
+					tweak(&opts)
+				}
+				return metaClient.Resource(secretGVR).Namespace(namespace).Watch(context.TODO(), opts)
+			},
+		},
+		&metav1.PartialObjectMetadata{},
+		0,
+		cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc},
+	)
+}
+
+// enqueueProxyCredentials maps Secret events to the cluster Proxy request so they
+// do not enter the openshift-config trustedCA ConfigMap reconcile path.
+func enqueueProxyCredentials(_ context.Context, _ crclient.Object) []reconcile.Request {
+	return []reconcile.Request{{NamespacedName: names.Proxy()}}
 }
 
 // add adds a new Controller to mgr with r as the reconcile.Reconciler
@@ -69,6 +133,21 @@ func add(mgr manager.Manager, r *ReconcileProxyConfig) error {
 	if err := c.Watch(&source.Informer{
 		Informer: r.cmInformer,
 		Handler:  &handler.EnqueueRequestForObject{},
+	}); err != nil {
+		return err
+	}
+
+	// Watch source and managed proxy-credentials Secrets; always enqueue the Proxy.
+	secretHandler := handler.EnqueueRequestsFromMapFunc(enqueueProxyCredentials)
+	if err := c.Watch(&source.Informer{
+		Informer: r.sourceSecretInformer,
+		Handler:  secretHandler,
+	}); err != nil {
+		return err
+	}
+	if err := c.Watch(&source.Informer{
+		Informer: r.managedSecretInformer,
+		Handler:  secretHandler,
 	}); err != nil {
 		return err
 	}
@@ -101,7 +180,9 @@ type ReconcileProxyConfig struct {
 	client crclient.Client
 	status *statusmanager.StatusManager
 
-	cmInformer cache.SharedIndexInformer
+	cmInformer            cache.SharedIndexInformer
+	sourceSecretInformer  cache.SharedIndexInformer
+	managedSecretInformer cache.SharedIndexInformer
 }
 
 // Reconcile expects request to refer to a configmap object in namespace
