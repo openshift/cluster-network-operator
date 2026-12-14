@@ -51,6 +51,9 @@ func proxyStatusesEqual(a, b configv1.ProxyStatus) bool {
 	if a.HTTPProxy != b.HTTPProxy || a.HTTPSProxy != b.HTTPSProxy || a.NoProxy != b.NoProxy {
 		return false
 	}
+	if a.CredentialsSecret.Name != b.CredentialsSecret.Name {
+		return false
+	}
 
 	return true
 }
