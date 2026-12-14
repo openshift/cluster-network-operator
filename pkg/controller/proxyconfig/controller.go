@@ -257,8 +257,35 @@ func (r *ReconcileProxyConfig) reconcileProxy(ctx context.Context, proxyConfig *
 		return nil, fmt.Errorf("failed to compute noProxy for proxy '%s': %w", names.ProxyConfig, err)
 	}
 
-	// Update proxy status.
-	if err := r.syncProxyStatus(ctx, proxyConfig, noProxy); err != nil {
+	resolved, err := r.resolveProxyCredentials(ctx, &proxyConfig.Spec)
+	if err != nil {
+		// Validation already ran; a failure here is unexpected but treat as credentials error.
+		log.Printf("Failed to resolve proxy credentials for '%s': %v", proxyConfig.Name, err)
+		reason := "InvalidProxyConfig"
+		if isProxyCredentialsError(err) {
+			reason = names.ProxyCredentialsInvalidReason
+		}
+		r.status.SetDegraded(ctx, statusmanager.ProxyConfig, reason,
+			fmt.Sprintf("The configuration is invalid for proxy '%s' (%v). "+
+				"Use 'oc edit proxy.config.openshift.io %s' to fix.", proxyConfig.Name, err, proxyConfig.Name))
+		return nil, fmt.Errorf("failed to resolve proxy credentials for '%s': %w", proxyConfig.Name, err)
+	}
+
+	credentialsSecretName := ""
+	if resolved.secretMode {
+		// Publish the managed Secret before updating status so consumers that
+		// watch status.credentialsSecret never see a dangling reference.
+		if err := r.syncManagedProxyCredentialsSecret(ctx, resolved, noProxy); err != nil {
+			log.Printf("Could not sync managed proxy credentials secret for '%s': %v", proxyConfig.Name, err)
+			r.status.MaybeSetDegraded(ctx, statusmanager.ProxyConfig, "ProxyCredentialsSyncFailure",
+				fmt.Sprintf("Could not sync managed proxy credentials secret for '%s': %v", proxyConfig.Name, err))
+			return nil, fmt.Errorf("failed to sync managed proxy credentials secret: %w", err)
+		}
+		credentialsSecretName = names.ProxyCredentialsSecretName
+	}
+
+	// Update proxy status (spec URLs copied as-is; credentialsSecret set in Secret mode).
+	if err := r.syncProxyStatus(ctx, proxyConfig, noProxy, credentialsSecretName); err != nil {
 		log.Printf("Could not sync proxy '%s' status: %v", proxyConfig.Name, err)
 		r.status.MaybeSetDegraded(ctx, statusmanager.ProxyConfig, "StatusError",
 			fmt.Sprintf("Could not update proxy '%s' status: %v", proxyConfig.Name, err))

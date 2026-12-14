@@ -28,12 +28,16 @@ func computeNoProxy(proxy *configv1.Proxy, infra *configv1.Infrastructure, netwo
 
 // syncProxyStatus computes the current status of proxy and
 // updates status of any changes since last sync.
-func (r *ReconcileProxyConfig) syncProxyStatus(ctx context.Context, proxy *configv1.Proxy, noProxy string) error {
+// credentialsSecretName is the managed Secret name to publish in status
+// (names.ProxyCredentialsSecretName in Secret mode, empty in inline mode).
+// Spec URLs are copied to status unchanged, including any inline userinfo.
+func (r *ReconcileProxyConfig) syncProxyStatus(ctx context.Context, proxy *configv1.Proxy, noProxy, credentialsSecretName string) error {
 	updated := proxy.DeepCopy()
 
 	updated.Status.HTTPProxy = proxy.Spec.HTTPProxy
 	updated.Status.HTTPSProxy = proxy.Spec.HTTPSProxy
 	updated.Status.NoProxy = noProxy
+	updated.Status.CredentialsSecret.Name = credentialsSecretName
 
 	if !proxyStatusesEqual(proxy.Status, updated.Status) {
 		if err := r.client.Status().Update(ctx, updated); err != nil {
