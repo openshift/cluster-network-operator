@@ -292,6 +292,17 @@ func (r *ReconcileProxyConfig) reconcileProxy(ctx context.Context, proxyConfig *
 		return nil, fmt.Errorf("failed to sync proxy '%s': %w", names.ProxyConfig, err)
 	}
 
+	// Inline mode: after status no longer references the managed Secret, delete it.
+	// Also covers leftover Secrets when status already has no reference.
+	if !resolved.secretMode {
+		if err := r.deleteManagedProxyCredentialsSecret(ctx); err != nil {
+			log.Printf("Could not delete managed proxy credentials secret for '%s': %v", proxyConfig.Name, err)
+			r.status.MaybeSetDegraded(ctx, statusmanager.ProxyConfig, "ProxyCredentialsSyncFailure",
+				fmt.Sprintf("Could not delete managed proxy credentials secret for '%s': %v", proxyConfig.Name, err))
+			return nil, fmt.Errorf("failed to delete managed proxy credentials secret: %w", err)
+		}
+	}
+
 	return trustBundle, nil
 }
 

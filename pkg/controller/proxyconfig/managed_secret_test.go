@@ -13,6 +13,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/scheme"
 	crclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -307,5 +308,120 @@ func TestCredentialsValidationFailureWritesNothing(t *testing.T) {
 	status := getProxyStatus(t, client)
 	if status.CredentialsSecret.Name != "" || status.HTTPProxy != "" {
 		t.Fatalf("expected no status publish on failure, got %+v", status)
+	}
+}
+
+func TestDisableCredentialsSecretClearsStatusThenDeletes(t *testing.T) {
+	secret := credentialsSecret("proxy-creds", map[string][]byte{
+		"username": []byte("user"),
+		"password": []byte("pass"),
+	})
+	proxy := proxyWithSpec(configv1.ProxySpec{
+		HTTPProxy:         "http://proxy.example.com:3128",
+		CredentialsSecret: configv1.SecretNameReference{Name: "proxy-creds"},
+	})
+	objs := []crclient.Object{
+		proxy, secret,
+		networkWithClusterCIDR("10.128.0.0/14"),
+		infrastructureWithAPIServer("api-int.example.com"),
+		clusterConfigMap(),
+	}
+
+	var mu sync.Mutex
+	var ops []string
+	client := fake.NewClientBuilder().
+		WithScheme(scheme.Scheme).
+		WithStatusSubresource(&configv1.Proxy{}, &configv1.ClusterOperator{}).
+		WithObjects(objs...).
+		WithInterceptorFuncs(interceptor.Funcs{
+			SubResourceUpdate: func(ctx context.Context, c crclient.Client, subResourceName string, obj crclient.Object, opts ...crclient.SubResourceUpdateOption) error {
+				if p, ok := obj.(*configv1.Proxy); ok {
+					mu.Lock()
+					ops = append(ops, "status:"+p.Status.CredentialsSecret.Name)
+					mu.Unlock()
+				}
+				return c.Status().Update(ctx, obj, opts...)
+			},
+			Delete: func(ctx context.Context, c crclient.WithWatch, obj crclient.Object, opts ...crclient.DeleteOption) error {
+				if obj.GetName() == names.ProxyCredentialsSecretName {
+					mu.Lock()
+					ops = append(ops, "delete:Secret")
+					mu.Unlock()
+				}
+				return c.Delete(ctx, obj, opts...)
+			},
+		}).Build()
+
+	reconciler := &ReconcileProxyConfig{
+		client: client,
+		status: statusmanager.New(cnofake.NewFakeClient(objs...), "network", names.StandAloneClusterName),
+	}
+	reconcileProxyConfig(t, reconciler)
+	if getProxyStatus(t, client).CredentialsSecret.Name != names.ProxyCredentialsSecretName {
+		t.Fatal("expected credentialsSecret in status after enable")
+	}
+
+	// Disable: clear credentialsSecret from spec.
+	live := &configv1.Proxy{}
+	if err := client.Get(context.Background(), names.Proxy(), live); err != nil {
+		t.Fatalf("get proxy: %v", err)
+	}
+	live.Spec.CredentialsSecret = configv1.SecretNameReference{}
+	if err := client.Update(context.Background(), live); err != nil {
+		t.Fatalf("clear credentialsSecret: %v", err)
+	}
+
+	mu.Lock()
+	ops = nil
+	mu.Unlock()
+	reconcileProxyConfig(t, reconciler)
+
+	status := getProxyStatus(t, client)
+	if status.CredentialsSecret.Name != "" {
+		t.Fatalf("expected credentialsSecret cleared, got %q", status.CredentialsSecret.Name)
+	}
+	got := &corev1.Secret{}
+	if err := client.Get(context.Background(), names.ProxyCredentialsSecret(), got); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected managed secret deleted, err=%v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	statusIdx, deleteIdx := -1, -1
+	for i, op := range ops {
+		if strings.HasPrefix(op, "status:") {
+			statusIdx = i
+		}
+		if op == "delete:Secret" {
+			deleteIdx = i
+		}
+	}
+	if statusIdx < 0 || deleteIdx < 0 {
+		t.Fatalf("expected status clear and secret delete, got %v", ops)
+	}
+	if statusIdx > deleteIdx {
+		t.Fatalf("expected status clear before secret delete, got %v", ops)
+	}
+}
+
+func TestLeftoverManagedSecretDeletedWithoutStatusReference(t *testing.T) {
+	leftover := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      names.ProxyCredentialsSecretName,
+			Namespace: names.ProxyCredentialsSecretNamespace,
+		},
+		Data: map[string][]byte{
+			names.ProxyCredentialsManagedHTTPProxyKey: []byte("http://old"),
+		},
+	}
+	proxy := proxyWithSpec(configv1.ProxySpec{
+		HTTPProxy: "http://proxy.example.com:3128",
+	})
+	client, reconciler := newProxyConfigReconciler(t, proxy, leftover, networkWithClusterCIDR("10.128.0.0/14"), infrastructureWithAPIServer("api-int.example.com"))
+	reconcileProxyConfig(t, reconciler)
+
+	got := &corev1.Secret{}
+	if err := client.Get(context.Background(), names.ProxyCredentialsSecret(), got); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected leftover managed secret deleted, err=%v", err)
 	}
 }
