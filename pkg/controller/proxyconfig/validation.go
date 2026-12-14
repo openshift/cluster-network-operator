@@ -36,7 +36,8 @@ const (
 )
 
 // ValidateProxyConfig ensures that httpProxy, httpsProxy and
-// noProxy fields of proxyConfig are valid.
+// noProxy fields of proxyConfig are valid. When credentialsSecret is set,
+// the Secret is validated and readiness probes use the Secret credentials.
 func (r *ReconcileProxyConfig) ValidateProxyConfig(ctx context.Context, proxyConfig *configv1.ProxySpec) error {
 	if !isSpecHTTPProxySet(proxyConfig) && !isSpecHTTPSProxySet(proxyConfig) {
 		return fmt.Errorf("httpProxy or httpsProxy must be set when using proxy")
@@ -75,6 +76,11 @@ func (r *ReconcileProxyConfig) ValidateProxyConfig(ctx context.Context, proxyCon
 		}
 	}
 
+	resolved, err := r.resolveProxyCredentials(ctx, proxyConfig)
+	if err != nil {
+		return err
+	}
+
 	if isSpecReadinessEndpointsSet(proxyConfig) {
 		for _, endpoint := range proxyConfig.ReadinessEndpoints {
 			scheme, err := validation.URI(endpoint)
@@ -104,14 +110,18 @@ func (r *ReconcileProxyConfig) ValidateProxyConfig(ctx context.Context, proxyCon
 			if err != nil {
 				return fmt.Errorf("failed to merge system and trustedCA trust bundles: %w", err)
 			}
+			var probeProxy string
 			if scheme == schemeHTTPS && isSpecHTTPSProxySet(proxyConfig) {
-				if err := validateReadinessEndpoint(ctx, trustBundle, proxyConfig.HTTPSProxy, endpoint); err != nil {
-					return fmt.Errorf("readinessEndpoint probe failed for endpoint '%s': %w", endpoint, err)
-				}
+				probeProxy = resolved.httpsProxy
 			} else {
-				if err := validateReadinessEndpoint(ctx, trustBundle, proxyConfig.HTTPProxy, endpoint); err != nil {
-					return fmt.Errorf("readinessEndpoint probe failed for endpoint '%s': %w", endpoint, err)
+				probeProxy = resolved.httpProxy
+			}
+			if err := validateReadinessEndpoint(ctx, trustBundle, probeProxy, endpoint); err != nil {
+				if resolved.secretMode {
+					return newProxyCredentialsError(proxyConfig.CredentialsSecret.Name,
+						fmt.Sprintf("readinessEndpoint probe failed for endpoint '%s': %v", endpoint, err))
 				}
+				return fmt.Errorf("readinessEndpoint probe failed for endpoint '%s': %w", endpoint, err)
 			}
 		}
 	}
