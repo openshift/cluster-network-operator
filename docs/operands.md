@@ -125,6 +125,17 @@ so newly created namespaces do not require a CNO restart.
 The network-metrics-daemon gathers metrics about Multus-created
 network interfaces, to provide to Prometheus.
 
+When `.spec.additionalNetworks` contains a `Raw` network that uses
+`whereabouts` IPAM, CNO also deploys:
+
+  - the `whereabouts-reconciler` DaemonSet, which releases the IPs of
+    pods deleted from its node.
+  - the `whereabouts-ip-reconciler` Deployment, a single replica that
+    periodically releases IPs whose pods no longer exist. It runs daily
+    at 04:30 UTC by default. To change this, set
+    `reconciler_cron_expression` in a `whereabouts-config` ConfigMap in
+    the `openshift-multus` namespace.
+
 ## Kube-proxy
 
 If `.spec.deployKubeProxy` is `true`, CNO will deploy a standalone
