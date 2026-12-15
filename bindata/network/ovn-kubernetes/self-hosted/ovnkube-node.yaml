@@ -190,7 +190,7 @@ spec:
         resources:
           requests:
             cpu: 50m
-            memory: 300Mi
+            memory: {{ if .IsSNO }}70Mi{{ else }}300Mi{{ end }}
       - name: ovn-acl-logging
         image: "{{.OvnImage}}"
         securityContext:
@@ -306,7 +306,7 @@ spec:
         resources:
           requests:
             cpu: 10m
-            memory: 70Mi
+            memory: {{ if .IsSNO }}30Mi{{ else }}70Mi{{ end }}
         terminationMessagePolicy: FallbackToLogsOnError
 
       # nbdb: the northbound, or logical network object DB. In standalone mode listening on unix socket.
@@ -374,7 +374,7 @@ spec:
         resources:
           requests:
             cpu: 10m
-            memory: 300Mi
+            memory: {{ if .IsSNO }}30Mi{{ else }}300Mi{{ end }}
         terminationMessagePolicy: FallbackToLogsOnError
 
       # sbdb: the southbound, or flow DB. In standalone mode listening on unix socket
@@ -438,7 +438,7 @@ spec:
         resources:
           requests:
             cpu: 10m
-            memory: 300Mi
+            memory: {{ if .IsSNO }}230Mi{{ else }}300Mi{{ end }}
         terminationMessagePolicy: FallbackToLogsOnError
 {{ end }}
 
@@ -570,7 +570,7 @@ spec:
         resources:
           requests:
             cpu: 10m
-            memory: 600Mi
+            memory: {{ if .IsSNO }}500Mi{{ else }}600Mi{{ end }}
             {{ if and (.MgmtPortResourceName) (or (eq .OVN_NODE_MODE "smart-nic") (eq .OVN_NODE_MODE "dpu-host")) }}
             {{ .MgmtPortResourceName }}: '{{ .MgmtPortResourceCount }}'
             {{ end }}

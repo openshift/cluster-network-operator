@@ -91,6 +91,12 @@ configuration object (which in turn is copied there from the
 configuration) is "`OVNKubernetes`". If the specified network type is
 not "`OVNKubernetes`", the CNO will not render any network plugin.
 
+On self-hosted clusters with one control-plane replica, the `ovnkube-node`
+containers request 920 MiB in total, plus any platform-specific sidecars.
+Reduced requests use p95 of sampled SNO container peaks plus 10%, rounded up to 10 MiB
+and capped at the HA request. Apply only reductions of at least 20 MiB; see
+[OCPBUGS-158898](https://redhat.atlassian.net/browse/OCPBUGS-158898).
+
 ## Multus
 
 Multus is deployed as long as `.spec.disableMultiNetwork` is not set.
