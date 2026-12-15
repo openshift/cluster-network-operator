@@ -355,10 +355,10 @@ func TestRenderUnknownNetwork(t *testing.T) {
 	err = IsChangeSafe(prev, next, &fakeBootstrapResult().Infra)
 	g.Expect(err).NotTo(HaveOccurred())
 
-	bootstrapResult, err := Bootstrap(t.Context(), &config, client)
-	g.Expect(err).NotTo(HaveOccurred())
-
 	featureGatesCNO := getDefaultFeatureGatesWithDualStack()
+
+	bootstrapResult, err := Bootstrap(t.Context(), &config, client, featureGatesCNO)
+	g.Expect(err).NotTo(HaveOccurred())
 
 	objs, _, err := Render(t.Context(), prev, &configv1.NetworkSpec{}, manifestDir, client, featureGatesCNO, bootstrapResult)
 	g.Expect(err).NotTo(HaveOccurred())
