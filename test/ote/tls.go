@@ -5,7 +5,6 @@ import (
 	"crypto/tls"
 	"fmt"
 	"net"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -35,8 +34,53 @@ const (
 var _ = Describe("[sig-network] TLS Profile Compliance", func() {
 	t := newTLSTestContext()
 
-	It("should verify TLS compliance across Modern and Intermediate profiles with different adherence policies [Disruptive][Timeout:300m]",
+	It("should verify TLS compliance across profiles and group preferences [Timeout:600m]",
 		Label("Disruptive"), func(ctx context.Context) {
+			By("Capturing original cluster TLS configuration")
+			apiserver, err := t.configClient.ConfigV1().APIServers().Get(ctx, "cluster", metav1.GetOptions{})
+			Expect(err).NotTo(HaveOccurred(), "Failed to get APIServer for state capture")
+
+			var originalAPIServerTLSProfile *configv1.TLSSecurityProfile
+			if apiserver.Spec.TLSSecurityProfile != nil {
+				originalAPIServerTLSProfile = apiserver.Spec.TLSSecurityProfile.DeepCopy()
+			}
+			originalAPIServerTLSAdherence := apiserver.Spec.TLSAdherence
+
+			fg, err := t.configClient.ConfigV1().FeatureGates().Get(ctx, "cluster", metav1.GetOptions{})
+			Expect(err).NotTo(HaveOccurred(), "Failed to get FeatureGate for state capture")
+			originalFeatureGateSpec := fg.Spec.DeepCopy()
+
+			DeferCleanup(func(ctx context.Context) {
+				By("Restoring original cluster TLS configuration")
+
+				// Capture MCP baselines before making changes
+				mcpBaselines, err := GetMCPUpdatedTimestamps(ctx, t.machineConfigClient)
+				Expect(err).NotTo(HaveOccurred(), "Failed to capture pre-restore MCP timestamps")
+
+				t.updateAPIServerTLSConfig(ctx, originalAPIServerTLSProfile, originalAPIServerTLSAdherence)
+
+				err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
+					fg, err := t.configClient.ConfigV1().FeatureGates().Get(ctx, "cluster", metav1.GetOptions{})
+					if err != nil {
+						return err
+					}
+
+					fg.Spec = *originalFeatureGateSpec.DeepCopy()
+
+					_, err = t.configClient.ConfigV1().FeatureGates().Update(ctx, fg, metav1.UpdateOptions{})
+					return err
+				})
+				Expect(err).NotTo(HaveOccurred(), "Failed to restore FeatureGate configuration")
+
+				e2e.Logf("Waiting for cluster to stabilize after configuration restoration")
+				AwaitAllMCPsUpdatedSince(ctx, t.machineConfigClient, mcpBaselines, MCPRolloutCompleteTimeout)
+				t.awaitNodeStability(ctx)
+				t.awaitTLSConfigStability(ctx)
+
+				e2e.Logf("Original cluster state restored successfully")
+			})
+
+			// Test TLS Profile Compliance
 			By("Configuring and verifying Modern TLS Profile with LegacyAdheringComponentsOnly")
 			t.configureTLSProfileWithAdherence(ctx, configv1.TLSProfileModernType, configv1.TLSAdherencePolicyLegacyAdheringComponentsOnly)
 			t.verifyAllComponentsCompliance(ctx)
@@ -48,6 +92,32 @@ var _ = Describe("[sig-network] TLS Profile Compliance", func() {
 			By("Configuring and verifying Intermediate TLS Profile with StrictAllComponents")
 			t.configureTLSProfileWithAdherence(ctx, configv1.TLSProfileIntermediateType, configv1.TLSAdherencePolicyStrictAllComponents)
 			t.verifyAllComponentsCompliance(ctx)
+
+			// Test TLS Group Preferences Compliance
+			groups := []configv1.TLSGroup{configv1.TLSGroupSecP521r1, configv1.TLSGroupSecP256r1}
+			rejectedGroup := configv1.TLSGroupSecP384r1
+
+			By("Enabling TLSGroupPreferences feature gate")
+			err = t.enableTLSGroupPreferencesFeatureGate(ctx)
+			Expect(err).NotTo(HaveOccurred(), "Failed to enable TLSGroupPreferences feature gate")
+
+			By("Configuring APIServer with custom TLS profile and groups")
+			err = t.configureAPIServerWithTLSGroups(ctx, groups)
+			Expect(err).NotTo(HaveOccurred(), "Failed to configure APIServer with TLS groups")
+
+			By("Verifying Multus TLS group compliance")
+			t.verifyMultusTLSGroups(ctx, groups, rejectedGroup)
+
+			By("Verifying OVN-Kubernetes TLS group compliance")
+			t.verifyOVNKubernetesTLSGroups(ctx, groups, rejectedGroup)
+
+			By("Verifying CNO TLS group compliance")
+			t.verifyCNOTLSGroups(ctx, groups, rejectedGroup)
+
+			By("Verifying Network Console TLS group compliance")
+			t.verifyNetworkConsoleTLSGroups(ctx, groups, rejectedGroup)
+
+			e2e.Logf("All TLS compliance tests passed")
 		})
 })
 
@@ -164,39 +234,48 @@ func (t *TLSTestContext) configureTLSProfileWithAdherence(ctx context.Context, t
 }
 
 func (t *TLSTestContext) patchAPIServerTLSProfile(ctx context.Context, tlsProfileType configv1.TLSProfileType, tlsAdherencePolicy configv1.TLSAdherencePolicy) {
+	var tlsProfile *configv1.TLSSecurityProfile
+
+	switch tlsProfileType {
+	case configv1.TLSProfileModernType:
+		tlsProfile = &configv1.TLSSecurityProfile{
+			Type:   configv1.TLSProfileModernType,
+			Modern: &configv1.ModernTLSProfile{},
+		}
+	case configv1.TLSProfileIntermediateType:
+		tlsProfile = &configv1.TLSSecurityProfile{
+			Type:         configv1.TLSProfileIntermediateType,
+			Intermediate: &configv1.IntermediateTLSProfile{},
+		}
+	case configv1.TLSProfileOldType:
+		tlsProfile = &configv1.TLSSecurityProfile{
+			Type: configv1.TLSProfileOldType,
+			Old:  &configv1.OldTLSProfile{},
+		}
+	default:
+		Expect(fmt.Errorf("unsupported TLS profile type: %s (must be Modern, Intermediate, or Old)", tlsProfileType)).NotTo(HaveOccurred())
+		return
+	}
+
+	t.updateAPIServerTLSConfig(ctx, tlsProfile, tlsAdherencePolicy)
+}
+
+// updateAPIServerTLSConfig updates the APIServer with arbitrary TLS profile and adherence settings.
+// This is more generic than patchAPIServerTLSProfile and can handle nil profiles and custom profiles.
+func (t *TLSTestContext) updateAPIServerTLSConfig(ctx context.Context, tlsProfile *configv1.TLSSecurityProfile, tlsAdherence configv1.TLSAdherencePolicy) {
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		apiserver, err := t.configClient.ConfigV1().APIServers().Get(ctx, "cluster", metav1.GetOptions{})
 		if err != nil {
 			return err
 		}
 
-		switch tlsProfileType {
-		case configv1.TLSProfileModernType:
-			apiserver.Spec.TLSSecurityProfile = &configv1.TLSSecurityProfile{
-				Type:   configv1.TLSProfileModernType,
-				Modern: &configv1.ModernTLSProfile{},
-			}
-		case configv1.TLSProfileIntermediateType:
-			apiserver.Spec.TLSSecurityProfile = &configv1.TLSSecurityProfile{
-				Type:         configv1.TLSProfileIntermediateType,
-				Intermediate: &configv1.IntermediateTLSProfile{},
-			}
-		case configv1.TLSProfileOldType:
-			apiserver.Spec.TLSSecurityProfile = &configv1.TLSSecurityProfile{
-				Type: configv1.TLSProfileOldType,
-				Old:  &configv1.OldTLSProfile{},
-			}
-		default:
-			// Non-retryable error - return it to exit retry loop
-			return fmt.Errorf("unsupported TLS profile type: %s (must be Modern, Intermediate, or Old)", tlsProfileType)
-		}
-
-		apiserver.Spec.TLSAdherence = tlsAdherencePolicy
+		apiserver.Spec.TLSSecurityProfile = tlsProfile
+		apiserver.Spec.TLSAdherence = tlsAdherence
 
 		_, err = t.configClient.ConfigV1().APIServers().Update(ctx, apiserver, metav1.UpdateOptions{})
 		return err
 	})
-	Expect(err).NotTo(HaveOccurred(), "failed to update apiserver")
+	Expect(err).NotTo(HaveOccurred(), "failed to update APIServer TLS configuration")
 }
 
 func (t *TLSTestContext) awaitNodeStability(ctx context.Context) {
@@ -351,26 +430,8 @@ func (t *TLSTestContext) verifyTLSComplianceInPods(
 		e2e.Logf("%s", testDescription)
 	}
 
-	pods, err := t.k8sClient.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{
-		LabelSelector: labelSelector,
-	})
-	g.Expect(err).NotTo(HaveOccurred(), "failed to list pods with selector %s", labelSelector)
-	g.Expect(pods.Items).NotTo(BeEmpty(), "no pods found with selector %s in namespace %s", labelSelector, namespace)
-
-	var testPod string
-	for _, pod := range pods.Items {
-		if pod.Status.Phase != corev1.PodRunning {
-			continue
-		}
-		if slices.ContainsFunc(pod.Status.Conditions, func(condition corev1.PodCondition) bool {
-			return condition.Type == corev1.PodReady && condition.Status == corev1.ConditionTrue
-		}) {
-			testPod = pod.Name
-			break
-		}
-	}
-
-	g.Expect(testPod).NotTo(BeEmpty(), "no ready pods found with selector %s in namespace %s", labelSelector, namespace)
+	testPod, err := getReadyPodWithLabel(ctx, t.k8sClient, namespace, labelSelector)
+	g.Expect(err).NotTo(HaveOccurred(), "failed to get ready pod with selector %s in namespace %s", labelSelector, namespace)
 
 	for _, port := range ports {
 		resourceName := fmt.Sprintf("pod/%s", testPod)
