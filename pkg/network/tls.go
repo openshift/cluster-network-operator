@@ -3,15 +3,18 @@ package network
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
 	configv1 "github.com/openshift/api/config/v1"
+	apifeatures "github.com/openshift/api/features"
 	"github.com/openshift/cluster-network-operator/pkg/bootstrap"
 	cnoclient "github.com/openshift/cluster-network-operator/pkg/client"
 	"github.com/openshift/cluster-network-operator/pkg/hypershift"
 	openshifttls "github.com/openshift/controller-runtime-common/pkg/tls"
 	"github.com/openshift/library-go/pkg/crypto"
+	"github.com/openshift/library-go/pkg/operator/configobserver/featuregates"
 	"k8s.io/apimachinery/pkg/types"
 )
 
@@ -73,14 +76,14 @@ func addTLSInfoToRenderData(data map[string]any, bootstrapResult *bootstrap.Boot
 }
 
 // GetTLSProfile fetches the TLS profile from either the APIServer (standalone) or HostedControlPlane (HyperShift)
-func GetTLSProfile(ctx context.Context, client cnoclient.Client, hcp *hypershift.HostedControlPlane) (bootstrap.TLSProfile, error) {
+func GetTLSProfile(ctx context.Context, client cnoclient.Client, hcp *hypershift.HostedControlPlane, featureGates featuregates.FeatureGate) (bootstrap.TLSProfile, error) {
 	// For HyperShift, read TLS profile from the already-parsed HostedControlPlane
 	if hcp != nil {
 		if hcp.APIServerSpec == nil {
 			// No APIServer spec, use defaults
-			return toTLSProfile(&configv1.APIServerSpec{})
+			return toTLSProfile(&configv1.APIServerSpec{}, featureGates)
 		}
-		return toTLSProfile(hcp.APIServerSpec)
+		return toTLSProfile(hcp.APIServerSpec, featureGates)
 	}
 
 	// For non-HyperShift, read from APIServer CR in the default cluster
@@ -89,10 +92,10 @@ func GetTLSProfile(ctx context.Context, client cnoclient.Client, hcp *hypershift
 		return bootstrap.TLSProfile{}, fmt.Errorf("failed to fetch apiserver.config.openshift.io/%s: %w", openshifttls.APIServerName, err)
 	}
 
-	return toTLSProfile(&apiServer.Spec)
+	return toTLSProfile(&apiServer.Spec, featureGates)
 }
 
-func toTLSProfile(apiServerSpec *configv1.APIServerSpec) (bootstrap.TLSProfile, error) {
+func toTLSProfile(apiServerSpec *configv1.APIServerSpec, featureGates featuregates.FeatureGate) (bootstrap.TLSProfile, error) {
 	profileSpec, err := openshifttls.GetTLSProfileSpec(apiServerSpec.TLSSecurityProfile)
 	if err != nil {
 		return bootstrap.TLSProfile{}, fmt.Errorf("failed to get TLS profile spec: %w", err)
@@ -102,6 +105,14 @@ func toTLSProfile(apiServerSpec *configv1.APIServerSpec) (bootstrap.TLSProfile, 
 	// Clear the cipher list for TLS 1.3 as some components are strict and fail if ciphers are provided with min version 1.3.
 	if profileSpec.MinTLSVersion == configv1.VersionTLS13 {
 		profileSpec.Ciphers = nil
+	}
+
+	// The predefined TLS profiles carry default groups regardless of the
+	// feature gate, so drop them unless TLSGroupPreferences is enabled to
+	// avoid rendering curve settings.
+	fgExists := slices.Contains(featureGates.KnownFeatures(), apifeatures.FeatureGateTLSGroupPreferences)
+	if !fgExists || !featureGates.Enabled(apifeatures.FeatureGateTLSGroupPreferences) {
+		profileSpec.Groups = nil
 	}
 
 	return bootstrap.TLSProfile{
