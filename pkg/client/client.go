@@ -83,6 +83,15 @@ type OperatorClusterClient struct {
 	// specific watches, that are't managed by the factories.
 	informers []cache.SharedInformer
 
+	// informersNoSyncBarrier holds informers watching resources that may
+	// not exist yet when the operator starts - CRDs the operator itself
+	// renders. They run under the same lifecycle as informers (started
+	// with the client's context, stopped with it) but MUST NOT take part
+	// in the startup cache sync barrier: blocking on them deadlocks the
+	// operator against its own rendering, because the resources only
+	// come into existence once the operator loop runs.
+	informersNoSyncBarrier []cache.SharedInformer
+
 	// ControllerClient is a simple access layer used by some library-go
 	// controllers.
 	hc *OperatorHelperClient
@@ -245,9 +254,7 @@ func (c *OperatorClusterClient) Start(ctx context.Context) error {
 	c.osOperFactory.Start(ctx.Done())
 
 	// Start one-off informers
-	for _, inf := range c.informers {
-		go inf.Run(ctx.Done())
-	}
+	c.startCustomInformers(ctx)
 
 	klog.Info("Waiting for informers to sync...")
 
@@ -264,13 +271,35 @@ func (c *OperatorClusterClient) Start(ctx context.Context) error {
 	}
 
 	// and any additional informers too
+	if err := c.waitForCustomInformers(ctx); err != nil {
+		return err
+	}
+
+	klog.Info("Informers started and synced")
+	return nil
+}
+
+// startCustomInformers runs every one-off informer under the client's
+// lifecycle: the barrier informers (c.informers) and the no-sync-barrier
+// informers alike. It never blocks on either set.
+func (c *OperatorClusterClient) startCustomInformers(ctx context.Context) {
+	for _, inf := range c.informers {
+		go inf.Run(ctx.Done())
+	}
+	for _, inf := range c.informersNoSyncBarrier {
+		go inf.Run(ctx.Done())
+	}
+}
+
+// waitForCustomInformers blocks until every barrier informer has synced.
+// Informers registered through AddCustomInformerWithoutSyncBarrier are
+// deliberately NOT awaited here.
+func (c *OperatorClusterClient) waitForCustomInformers(ctx context.Context) error {
 	for _, inf := range c.informers {
 		if !cache.WaitForCacheSync(ctx.Done(), inf.HasSynced) {
 			return fmt.Errorf("error in syncing an informer")
 		}
 	}
-
-	klog.Info("Informers started and synced")
 	return nil
 }
 
@@ -307,6 +336,21 @@ func (c *OperatorClusterClient) OperatorHelperClient() operatorv1helpers.Operato
 //				}))
 func (c *OperatorClusterClient) AddCustomInformer(inf cache.SharedInformer) {
 	c.informers = append(c.informers, inf)
+	if c.started {
+		go inf.Run(c.donech)
+	}
+}
+
+// AddCustomInformerWithoutSyncBarrier registers an informer under the
+// ClusterClient lifecycle - it is started with the client's context and
+// stopped with it - WITHOUT joining the startup cache sync barrier.
+// Use it only for informers whose resources may not exist yet when the
+// operator starts, typically CRDs the operator itself renders: blocking
+// startup on those deadlocks the operator against its own rendering.
+// Consumers of such informers must treat an unsynced informer as "no
+// data" and fail closed.
+func (c *OperatorClusterClient) AddCustomInformerWithoutSyncBarrier(inf cache.SharedInformer) {
+	c.informersNoSyncBarrier = append(c.informersNoSyncBarrier, inf)
 	if c.started {
 		go inf.Run(c.donech)
 	}

@@ -1021,6 +1021,56 @@ spec:
           status:
             description: FRRNodeStateStatus defines the observed state of FRRNodeState.
             properties:
+              appliedRevisions:
+                description: |-
+                  AppliedRevisions identifies, per source FRRConfiguration, the exact
+                  object revision whose configuration the last successful reload
+                  applied on this node. Non-secret (namespace, name, UID, generation).
+                  Empty until the first revision-stamped successful reload (the boot
+                  state).
+                items:
+                  description: |-
+                    AppliedRevisionStatus identifies the exact FRRConfiguration object
+                    revision whose configuration the last successful reload applied. The
+                    contents are non-secret by construction: namespace, name, object UID
+                    and generation only. The UID disambiguates delete-and-recreate with
+                    the same name and generation; the generation identifies the spec
+                    revision within one object's life.
+                  properties:
+                    generation:
+                      description: Generation of the FRRConfiguration object whose
+                        revision was applied.
+                      format: int64
+                      type: integer
+                    name:
+                      description: Name of the FRRConfiguration that contributed to
+                        the applied configuration.
+                      type: string
+                    namespace:
+                      description: Namespace of the FRRConfiguration that contributed
+                        to the applied configuration.
+                      type: string
+                    uid:
+                      description: UID of the FRRConfiguration object whose revision
+                        was applied.
+                      type: string
+                  required:
+                  - name
+                  - uid
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              currentProofValid:
+                description: |-
+                  CurrentProofValid is true only while the input stamp of the last
+                  successfully applied snapshot equals the stamp of the currently
+                  published input. Any new publish - even one that leaves every source
+                  identity unchanged - drops it to false until that exact input is
+                  applied, so pending, failed, interrupted and restarted applies never
+                  advertise current proof.
+                type: boolean
               lastConversionResult:
                 description: LastConversionResult is the status of the last translation
                   between the `FRRConfiguration`s resources and FRR's configuration,
@@ -1029,6 +1079,15 @@ spec:
               lastReloadResult:
                 description: LastReloadResult represents the status of the last configuration
                   update operation by FRR, contains "success" or an error.
+                type: string
+              probeTime:
+                description: |-
+                  ProbeTime is the last time this node's status pipeline verified the
+                  published state. It refreshes on a bounded heartbeat (and on every
+                  status change), so a reader can treat evidence older than a few
+                  heartbeat intervals as unknown: a silent writer never leaves a
+                  permanently-valid proof behind.
+                format: date-time
                 type: string
               runningConfig:
                 description: RunningConfig represents the current FRR running config,

@@ -177,6 +177,23 @@ func add(mgr manager.Manager, r *ReconcileOperConfig) error {
 		}); err != nil {
 			return fmt.Errorf("failed to watch BGPVIPConfig: %w", err)
 		}
+
+		// The BGP VIP bridge: consume the FRR V5 FRRNodeState status
+		// contract and publish the applied-proof gauges on the
+		// operator's existing authenticated metrics endpoint. The two
+		// informers register OUT OF BAND (no startup sync barrier, no
+		// controller watch): the frr-k8s CRDs do not exist until this
+		// operator's own reconciliation renders them, and blocking
+		// startup on their informers deadlocks bootstrap. Their event
+		// handlers enqueue nothing, so the bounded FRR heartbeats (one
+		// status write per node per interval) refresh the metrics
+		// without triggering a network re-render. The CRDs ship behind
+		// the same feature gate as the BGPVIPConfig watch above, so the
+		// guards of this block apply unchanged.
+		r.bgpVIPBridge = newBGPVIPBridge(r.client, mgr.GetCache())
+		if err := r.bgpVIPBridge.start(); err != nil {
+			return fmt.Errorf("failed to start the BGP VIP bridge: %w", err)
+		}
 	}
 
 	// Watch when nodes are created and updated.
@@ -249,6 +266,10 @@ type ReconcileOperConfig struct {
 	mtuProberCleanedUp bool
 	// maintain the copy of feature gates in the cluster
 	featureGates featuregates.FeatureGate
+	// bgpVIPBridge consumes the FRR V5 FRRNodeState status contract and
+	// publishes the applied-identity proof gauges on the operator's
+	// existing metrics endpoint. nil when the feature gate is off.
+	bgpVIPBridge *bgpVIPBridge
 }
 
 // Reconcile updates the state of the cluster to match that which is desired
