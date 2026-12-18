@@ -205,6 +205,26 @@ func TestRenderOVNKubernetes(t *testing.T) {
 		}
 	}
 
+	expectedMemoryMi := map[string][2]int64{ // SNO, HA
+		"ovn-controller":     {70, 300},
+		"northd":             {30, 70},
+		"nbdb":               {30, 300},
+		"sbdb":               {230, 300},
+		"ovnkube-controller": {500, 600},
+	}
+	for i, replicas := range []int{1, 3} {
+		testBootstrap := *bootstrapResult
+		testBootstrap.OVN.ControlPlaneReplicaCount = replicas
+		memoryObjects, _, renderErr := renderOVNKubernetes(config, &testBootstrap, manifestDirOvn, featureGatesCNO)
+		g.Expect(renderErr).NotTo(HaveOccurred())
+		node := mustFindRenderedObj[*appsv1.DaemonSet](t, memoryObjects, "DaemonSet", "ovnkube-node")
+		for name, expected := range expectedMemoryMi {
+			container := mustFindContainer(t, node.Spec.Template.Spec.Containers, name)
+			g.Expect(container.Resources.Requests.Memory().Value()).To(Equal(expected[i]*1024*1024),
+				"container %s with %d control-plane replicas", name, replicas)
+		}
+	}
+
 	// Test TLS rendering for the kube-rbac-proxy in the start-rbac-proxy-node function
 	testTLSArgRendering(t, "ovnkube-script-lib kube-rbac-proxy", "",
 		"TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
