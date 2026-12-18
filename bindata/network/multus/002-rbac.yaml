@@ -12,6 +12,14 @@ rules:
   - get
   - list
   - watch
+- apiGroups: ["resource.k8s.io"]
+  resources:
+  - resourceclaims
+  - resourceclaims/status
+  - resourceslices
+  verbs:
+  - get
+  - list
 - apiGroups: ["k8s.cni.cncf.io"]
   resources: ["*"]
   verbs:
