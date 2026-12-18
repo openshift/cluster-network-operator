@@ -40,19 +40,7 @@ spec:
         - --disable-cert-rotation=true
         - --namespace=$(NAMESPACE)
         - --webhook-port=9123
-        {{- /* In BGP VIP mode the real FRR pods take two forms: the
-               DaemonSet pods on workers (app=frr-k8s, component=frr-k8s)
-               and the control-plane static-pod mirrors (app=frr-k8s
-               only - the mirror does not carry the component label).
-               The cleaner's pod selector decides which pods preserve a
-               node's FRRNodeState, so it must match BOTH forms while
-               excluding the metrics-only companion
-               (component=frr-k8s-master-monitor): a node with only a
-               companion has no real FRR pod and must still be cleaned.
-               The cleaner's own pod - which also hosts the webhook -
-               carries no app label, so it never preserves a node. The
-               non-BGP selection stays component=frr-k8s. */}}
-        - --frrk8s-selector={{ if .BGPVIPManagement -}}app=frr-k8s,component notin (frr-k8s-master-monitor){{- else -}}component=frr-k8s{{- end }}
+        - --frrk8s-selector=component=frr-k8s
 {{- if .UseTLSProfile }}
         - --tls-min-version={{.TLSMinVersion}}
   {{- if .TLSCipherSuites }}

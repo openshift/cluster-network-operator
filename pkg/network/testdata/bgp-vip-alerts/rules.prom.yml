@@ -6,60 +6,66 @@ groups:
       description: |
         Every BGP VIP session serving address family {{ $labels.family }} has been observed
         down (not Established) for the sustained window on every independently expected
-        control-plane node, and every such node has published fresh, valid, identity-matching
-        proof that the current bgp-vip FRRConfiguration is applied. This is a BGP VIP peering
-        symptom only: it does not by itself prove that a specific VIP stopped being advertised,
-        that the upstream router lost the route, or that clients lost reachability. If
-        BGPVIPMetricsCollectorFailed or TargetDown is firing, the session state is unknown rather
-        than recovered.
+        control-plane node, by healthy companion scrape targets. This is an observed
+        peering symptom only: it does not claim to know which configuration revision FRR
+        applied, does not prove that a specific VIP stopped being advertised, that the
+        upstream router lost the route, or that clients lost reachability. A pair without
+        fresh telemetry is unknown, not down. If BGPVIPMetricsCollectorFailed or
+        TargetDown is firing, the session state is unknown rather than recovered.
       runbook_url: https://github.com/openshift/runbooks/blob/master/alerts/cluster-network-operator/BGPVIPSessionLoss.md
       summary: BGP VIP control-plane peering for address family {{ $labels.family
         }} is down
     expr: |
-      # Guard 1: the family must have a nonempty expected-session
-      # inventory on the current independently expected masters. A
-      # family with no configured peers stays UNKNOWN and cannot fire.
+      # The expected-session gauge carries the stable per-family
+      # identity of its set (CNO's revision hash) as a label and is
+      # published as ONE atomic snapshot, so a scrape always sees a
+      # complete set with its matching identity. The alert groups by
+      # family AND identity: when the set changes, the group's labels
+      # change, Prometheus resolves the old alert and the new one
+      # starts its hold from zero - the warning can never inherit
+      # hold time from a different peer set, and an IPv4 membership
+      # change leaves an IPv6 alert's hold untouched.
       (
-        count by (family) (
-          count by (family, node, peer) (
+      (
+        # Guard 1: the family must have a nonempty expected-session
+        # inventory on the current independently expected masters. A
+        # family with no configured peers stays UNKNOWN and cannot
+        # fire.
+        count by (family, revision) (
+          count by (family, revision, node, peer) (
             openshift_network_operator_bgp_vip_expected_sessions == 1
           )
         ) > 0
       )
-      and on (family)
-      # Guard 2: every expected session of the family must be observed
-      # down by a HEALTHY scrape target, with the down sample, up and
-      # the collector success coming from the SAME target (joined on
-      # instance) before the result is reduced to the expected
-      # (node, peer) pair. During a companion restart a healthy
-      # replacement on the same node must therefore not validate the
-      # old, failed target's down sample. The session samples are
-      # INSTANT samples with a bounded timestamp check - never a range
-      # selector - so a Prometheus stale marker for a removed target
-      # takes effect immediately and no window can revive its last
-      # sample beyond the 2-minute observation bound.
+      and on (family, revision)
       (
-        count by (family) (
-          count by (family, node, peer) (
+        # Guard 2: every expected session of the set must be observed
+        # down by a HEALTHY scrape target, with the down observation,
+        # up and the BGP collector success coming from the SAME target
+        # (joined on instance) before the result is reduced to the
+        # expected (node, peer) pair. During a companion restart a
+        # healthy replacement on the same node must therefore not
+        # validate the old, failed target's down sample. The session
+        # samples are INSTANT samples with a bounded timestamp check -
+        # never a range selector - so a Prometheus stale marker for a
+        # removed target takes effect immediately and no window can
+        # revive its last sample beyond the 2-minute observation bound.
+        count by (family, revision) (
+          count by (family, revision, node, peer) (
             openshift_network_operator_bgp_vip_expected_sessions == 1
             and on (node, peer)
             (
               # A fresh down observation on a target whose scrape (up)
               # and BGP collector (scrape_success) are both healthy -
-              # all three from that one target. The age bound reads
-              # timestamp() off the BARE selector: a comparison (== 0)
-              # would re-timestamp its result to the evaluation time
-              # and make the bound vacuous.
-              count by (node, peer) (
-                (
-                  (frrk8s_bgp_session_up{job="frr-k8s-master-monitor",vrf="default"} == 0)
-                  and ((time() - timestamp(frrk8s_bgp_session_up{job="frr-k8s-master-monitor",vrf="default"})) < 120)
-                )
-                and on (instance)
-                (up{job="frr-k8s-master-monitor"} == 1)
-                and on (instance)
-                (frrk8s_scrape_success{collector="bgp",job="frr-k8s-master-monitor"} == 1)
+              # all three from that one target.
+              (
+                (frrk8s_bgp_session_up{job="frr-k8s-master-monitor",vrf="default"} == 0)
+                and ((time() - timestamp(frrk8s_bgp_session_up{job="frr-k8s-master-monitor",vrf="default"})) < 120)
               )
+              and on (instance)
+              (up{job="frr-k8s-master-monitor"} == 1)
+              and on (instance)
+              (frrk8s_scrape_success{collector="bgp",job="frr-k8s-master-monitor"} == 1)
               # ...unless a fresh Established sample exists for the
               # same pair from ANY target: duplicate targets (pod
               # restart overlap) must never let one target's down
@@ -73,40 +79,12 @@ groups:
           )
         )
         ==
-        count by (family) (
-          count by (family, node, peer) (
+        count by (family, revision) (
+          count by (family, revision, node, peer) (
             openshift_network_operator_bgp_vip_expected_sessions == 1
           )
         )
       )
-      and on (family)
-      # Guard 3: every master expected to serve the family must publish
-      # applied proof that is valid and identity-matching (proof_ready,
-      # computed by CNO against the current bgp-vip FRRConfiguration UID
-      # and generation) and FRESH at query time: the probe timestamp
-      # must be within 300 seconds of now, so proof expiry works even
-      # when no watch event arrives. Absent, invalid, expired and
-      # future-dated evidence all fail this gate.
-      (
-        count by (family) (
-          (
-            count by (family, node) (
-              openshift_network_operator_bgp_vip_expected_sessions == 1
-            )
-          )
-          and on (node)
-          (
-            (openshift_network_operator_bgp_vip_proof_ready == 1)
-            and on (node)
-            ((time() - openshift_network_operator_bgp_vip_probe_timestamp) < 300)
-          )
-        )
-        ==
-        count by (family) (
-          count by (family, node) (
-            openshift_network_operator_bgp_vip_expected_sessions == 1
-          )
-        )
       )
     for: 30m
     labels:

@@ -83,3 +83,58 @@ func TestRenderBGPVIPAlertRuleOff(t *testing.T) {
 		g.Expect(obj.GetKind()).NotTo(Equal("PrometheusRule"))
 	}
 }
+
+// TestBGPVIPScrapeSelectorsUnchanged pins the scrape path the session-loss
+// rule depends on: the master-monitor ServiceMonitor's selectors and the
+// __meta_kubernetes_pod_node_name -> node relabeling, which lets the rule
+// join session observations to expectations on (node, peer).
+func TestBGPVIPScrapeSelectorsUnchanged(t *testing.T) {
+	g := NewWithT(t)
+
+	conf := &operv1.NetworkSpec{
+		AdditionalRoutingCapabilities: &operv1.AdditionalRoutingCapabilities{
+			Providers: []operv1.RoutingCapabilitiesProvider{operv1.RoutingCapabilitiesProviderFRR},
+		},
+	}
+	objs, err := renderAdditionalRoutingCapabilities(conf, fakeBootstrapResult(), manifestDir, true)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	index := -1
+	for i, obj := range objs {
+		if obj.GetKind() == "ServiceMonitor" && obj.GetName() == "frr-k8s-master-monitor" {
+			index = i
+			break
+		}
+	}
+	g.Expect(index).NotTo(Equal(-1), "the master-monitor ServiceMonitor must render")
+	sm := objs[index]
+
+	matchLabels, found, err := uns.NestedStringMap(sm.Object, "spec", "selector", "matchLabels")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(found).To(BeTrue())
+	g.Expect(matchLabels).To(Equal(map[string]string{"name": "frr-k8s-master-monitor"}))
+
+	endpoints, found, err := uns.NestedSlice(sm.Object, "spec", "endpoints")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(found).To(BeTrue())
+	var hasNodeRelabel bool
+	for _, ep := range endpoints {
+		endpoint, ok := ep.(map[string]any)
+		if !ok {
+			continue
+		}
+		actions, _, _ := uns.NestedSlice(endpoint, "relabelings")
+		for _, a := range actions {
+			action, ok := a.(map[string]any)
+			if !ok {
+				continue
+			}
+			if target, _, _ := uns.NestedString(action, "targetLabel"); target == "node" {
+				if source, _, _ := uns.NestedStringSlice(action, "sourceLabels"); len(source) == 1 && source[0] == "__meta_kubernetes_pod_node_name" {
+					hasNodeRelabel = true
+				}
+			}
+		}
+	}
+	g.Expect(hasNodeRelabel).To(BeTrue(), "the node relabeling the session-loss rule depends on must be rendered")
+}

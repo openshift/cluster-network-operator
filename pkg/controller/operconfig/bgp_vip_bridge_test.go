@@ -1,121 +1,155 @@
 package operconfig
 
 import (
+	"fmt"
+	"sort"
 	"strings"
+	"sync"
 	"testing"
-	"time"
 
 	. "github.com/onsi/gomega"
 	"github.com/openshift/cluster-network-operator/pkg/network"
+
+	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/component-base/metrics"
-	"k8s.io/component-base/metrics/testutil"
 )
 
-// gaugeValue reads the current value of one gauge series.
-func gaugeValue(t *testing.T, g metrics.GaugeMetric) float64 {
+// inventorySnapshot collects the inventory as the sorted set of
+// "node|peer|family|revision" keys the current snapshot exposes.
+func inventorySnapshot(t *testing.T) []string {
 	t.Helper()
-	var m dto.Metric
-	if err := g.Write(&m); err != nil {
-		t.Fatalf("failed to read gauge: %v", err)
+	ch := make(chan prometheus.Metric, 128)
+	go func() {
+		bgpVIPExpected.Collect(ch)
+		close(ch)
+	}()
+	var out []string
+	for m := range ch {
+		var d dto.Metric
+		if err := m.Write(&d); err != nil {
+			t.Fatalf("failed to read collected metric: %v", err)
+		}
+		parts := map[string]string{}
+		for _, lp := range d.Label {
+			parts[lp.GetName()] = lp.GetValue()
+		}
+		if d.GetGauge().GetValue() != 1.0 {
+			t.Fatalf("expected series value 1, got %v", d.GetGauge().GetValue())
+		}
+		out = append(out, strings.Join(
+			[]string{parts["node"], parts["peer"], parts["family"], parts["revision"]}, "|"))
 	}
-	return m.GetGauge().GetValue()
+	sort.Strings(out)
+	return out
 }
 
-// assertGaugeEmpty asserts the gauge currently exposes no series at all:
-// everything not verified in the current pass must be withdrawn.
-func assertGaugeEmpty(t *testing.T, g *metrics.GaugeVec, name string) {
+func snapshotKeys(t *testing.T, sessions []network.ExpectedSession) []string {
 	t.Helper()
-	if err := testutil.CollectAndCompare(g, strings.NewReader(""), name); err != nil {
-		t.Fatalf("expected gauge %s to be empty: %v", name, err)
+	revisions := network.ExpectedSetRevisions(sessions)
+	out := make([]string, 0, len(sessions))
+	for _, s := range sessions {
+		out = append(out, fmt.Sprintf("%s|%s|%s|%s", s.Node, s.Peer, s.Family, revisions[s.Family]))
 	}
+	sort.Strings(out)
+	return out
 }
 
-// snapshotFixture is the current bgp-vip FRRConfiguration snapshot: the
-// single object both the expected peers and the proved identity come from.
-func snapshotFixture() network.FRRConfigurationSnapshot {
-	return network.FRRConfigurationSnapshot{
-		Identity: network.FRRConfigurationIdentity{UID: "uid-AAA", Generation: 3},
-		Peers:    []string{"192.168.111.1", "fd2e:6f44:5dd8:c956::1"},
+func equalSets(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
 	}
-}
-
-func bridgeStates(now time.Time) map[string]*network.FRRNodeStateStatusLite {
-	proving := func(uid string, gen int64) *network.FRRNodeStateStatusLite {
-		return &network.FRRNodeStateStatusLite{
-			AppliedRevisions: []network.AppliedRevision{{
-				Namespace: "openshift-frr-k8s", Name: "bgp-vip", UID: uid, Generation: gen,
-			}},
-			CurrentProofValid: true,
-			ProbeTime:         metav1.NewTime(now.Add(-30 * time.Second)),
+	for i := range a {
+		if a[i] != b[i] {
+			return false
 		}
 	}
-	return map[string]*network.FRRNodeStateStatusLite{
-		"master-0": proving("uid-AAA", 3),
-		"master-1": proving("uid-AAA", 3),
-	}
+	return true
 }
-
-var publishNow = time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 
 func TestPublishBGPVIPGauges(t *testing.T) {
 	g := NewWithT(t)
 	masters := []string{"master-0", "master-1"}
-	states := bridgeStates(publishNow)
+	peers := []string{"192.168.111.1", "fd2e:6f44:5dd8:c956::1"}
 
-	publishBGPVIPGauges(masters, snapshotFixture(), states, publishNow)
+	publishBGPVIPGauges(masters, peers)
 
-	// The expected inventory follows the SNAPSHOT only: the exact peers
-	// the rendered FRRConfiguration carries. A BGPVIPConfig edit is
-	// invisible until CNO publishes the new CR - expectations and the
-	// proved identity can never come from different generations.
-	g.Expect(gaugeValue(t, bgpVIPExpectedSessionsGauge.WithLabelValues("master-0", "192.168.111.1", "ipv4"))).To(Equal(1.0))
-	g.Expect(gaugeValue(t, bgpVIPExpectedSessionsGauge.WithLabelValues("master-0", "fd2e:6f44:5dd8:c956::1", "ipv6"))).To(Equal(1.0))
-	g.Expect(gaugeValue(t, bgpVIPExpectedSessionsGauge.WithLabelValues("master-1", "192.168.111.1", "ipv4"))).To(Equal(1.0))
+	// The complete expected set is published, each series carrying its
+	// set's stable identity.
+	want := snapshotKeys(t, network.ExpectedSessions(masters, peers))
+	g.Expect(inventorySnapshot(t)).To(Equal(want))
 
-	// Fresh, valid, identity-matching proof publishes ready.
-	g.Expect(gaugeValue(t, bgpVIPProofReadyGauge.WithLabelValues("master-0"))).To(Equal(1.0))
-	g.Expect(gaugeValue(t, bgpVIPProofReadyGauge.WithLabelValues("master-1"))).To(Equal(1.0))
-	g.Expect(gaugeValue(t, bgpVIPProbeTimestampGauge.WithLabelValues("master-0"))).
-		To(Equal(float64(states["master-0"].ProbeTime.Unix())))
-
-	// Re-render with a NEW snapshot: peers and identity flip together,
-	// and the old-proof states stop matching until the nodes reapply.
-	newSnapshot := network.FRRConfigurationSnapshot{
-		Identity: network.FRRConfigurationIdentity{UID: "uid-BBB", Generation: 4},
-		Peers:    []string{"10.0.0.7"},
-	}
-	publishBGPVIPGauges(masters, newSnapshot, states, publishNow)
-	g.Expect(gaugeValue(t, bgpVIPExpectedSessionsGauge.WithLabelValues("master-0", "10.0.0.7", "ipv4"))).To(Equal(1.0))
-	// The old peers' series are gone: the complete expected set is
-	// exactly the new snapshot's inventory.
-	g.Expect(testutil.CollectAndCompare(bgpVIPExpectedSessionsGauge,
-		strings.NewReader(`
-# HELP openshift_network_operator_bgp_vip_expected_sessions [ALPHA] Constant 1 for every session an independently expected control-plane node must establish in steady state (the peers the current bgp-vip FRRConfiguration renders), labeled by node, peer and the peer's address family. Empty when BGP VIP management is disabled.
-# TYPE openshift_network_operator_bgp_vip_expected_sessions gauge
-openshift_network_operator_bgp_vip_expected_sessions{family="ipv4",node="master-0",peer="10.0.0.7"} 1
-openshift_network_operator_bgp_vip_expected_sessions{family="ipv4",node="master-1",peer="10.0.0.7"} 1
-`), "openshift_network_operator_bgp_vip_expected_sessions")).To(Succeed())
-	// uid-AAA/gen-3 states no longer match uid-BBB/gen-4.
-	g.Expect(gaugeValue(t, bgpVIPProofReadyGauge.WithLabelValues("master-0"))).To(Equal(0.0))
-	g.Expect(gaugeValue(t, bgpVIPProofInfoGauge.WithLabelValues("master-0", "identity-mismatch",
-		"uid-BBB", "4", "uid-AAA", "3"))).To(Equal(1.0))
+	// A peer-set change replaces the inventory wholesale - atomically:
+	// the old peers' series are gone and every remaining series carries
+	// the NEW set's identity.
+	publishBGPVIPGauges(masters, []string{"10.0.0.7"})
+	want2 := snapshotKeys(t, network.ExpectedSessions(masters, []string{"10.0.0.7"}))
+	g.Expect(inventorySnapshot(t)).To(Equal(want2))
+	g.Expect(want2[0]).To(ContainSubstring(network.ExpectedSetRevisions(
+		network.ExpectedSessions(masters, []string{"10.0.0.7"}))["ipv4"]))
 }
 
-func TestPublishBGPVIPGaugesFailClosed(t *testing.T) {
-	g := NewWithT(t)
+func TestResetBGPVIPGauges(t *testing.T) {
 	// Publish something first, then verify the reset path withdraws
-	// everything: a failed expected-inventory read must leave NO series
-	// behind that an alert could mistake for an expectation.
-	publishBGPVIPGauges([]string{"master-0"}, snapshotFixture(), bridgeStates(publishNow), publishNow)
+	// everything: a failed inventory read must leave NO series behind
+	// that an alert could mistake for an expectation.
+	publishBGPVIPGauges([]string{"master-0"}, []string{"192.168.111.1"})
 	resetBGPVIPGauges()
-	assertGaugeEmpty(t, bgpVIPExpectedSessionsGauge, "openshift_network_operator_bgp_vip_expected_sessions")
-	assertGaugeEmpty(t, bgpVIPProofReadyGauge, "openshift_network_operator_bgp_vip_proof_ready")
-	assertGaugeEmpty(t, bgpVIPProbeTimestampGauge, "openshift_network_operator_bgp_vip_probe_timestamp")
-	assertGaugeEmpty(t, bgpVIPProofInfoGauge, "openshift_network_operator_bgp_vip_proof_info")
+	if got := inventorySnapshot(t); len(got) != 0 {
+		t.Fatalf("expected empty inventory after reset, got %v", got)
+	}
 
 	// Republish and confirm the reset did not break subsequent updates.
-	publishBGPVIPGauges([]string{"master-0"}, snapshotFixture(), bridgeStates(publishNow), publishNow)
-	g.Expect(gaugeValue(t, bgpVIPProofReadyGauge.WithLabelValues("master-0"))).To(Equal(1.0))
+	publishBGPVIPGauges([]string{"master-0"}, []string{"192.168.111.1"})
+	want := snapshotKeys(t, network.ExpectedSessions([]string{"master-0"}, []string{"192.168.111.1"}))
+	if got := inventorySnapshot(t); !equalSets(got, want) {
+		t.Fatalf("expected republished inventory %v, got %v", want, got)
+	}
+}
+
+// TestPublishBGPVIPGaugesAtomicSnapshot is the scrape-race regression:
+// a scrape during an inventory replacement must see either the complete
+// old set or the complete new one - never a mixed or partial set, and
+// never new peers paired with an old identity (which would let the
+// alert's hold carry over). The collector publishes one immutable
+// snapshot per scrape, so concurrent publishes and collects can only
+// interleave at whole-snapshot granularity.
+func TestPublishBGPVIPGaugesAtomicSnapshot(t *testing.T) {
+	g := NewWithT(t)
+	masters := []string{"master-0", "master-1", "master-2"}
+	oldPeers := []string{"192.168.111.1"}
+	newPeers := []string{"192.168.111.1", "10.0.0.7"}
+	setA := snapshotKeys(t, network.ExpectedSessions(masters, oldPeers))
+	setB := snapshotKeys(t, network.ExpectedSessions(masters, newPeers))
+	// The two sets must differ in identity as well as membership.
+	g.Expect(setA).NotTo(Equal(setB))
+
+	publishBGPVIPGauges(masters, oldPeers)
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				got := inventorySnapshot(t)
+				if !equalSets(got, setA) && !equalSets(got, setB) {
+					t.Errorf("scrape observed a mixed or partial snapshot:\n got  %v\n want %v or %v", got, setA, setB)
+					return
+				}
+			}
+		}
+	}()
+	for i := 0; i < 500; i++ {
+		if i%2 == 0 {
+			publishBGPVIPGauges(masters, newPeers)
+		} else {
+			publishBGPVIPGauges(masters, oldPeers)
+		}
+	}
+	close(stop)
+	wg.Wait()
 }

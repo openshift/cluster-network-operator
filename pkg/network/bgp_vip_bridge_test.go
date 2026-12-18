@@ -2,133 +2,12 @@ package network
 
 import (
 	"testing"
-	"time"
 
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
-
-var bridgeNow = time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
-
-func proofTime(offset time.Duration) metav1.Time {
-	return metav1.NewTime(bridgeNow.Add(offset))
-}
-
-func stateWithProof(valid bool, probe metav1.Time, uid string, gen int64) *FRRNodeStateStatusLite {
-	return &FRRNodeStateStatusLite{
-		AppliedRevisions: []AppliedRevision{{
-			Namespace:  "openshift-frr-k8s",
-			Name:       "bgp-vip",
-			UID:        uid,
-			Generation: gen,
-		}},
-		CurrentProofValid: valid,
-		ProbeTime:         probe,
-	}
-}
-
-func TestEvaluateBGPVIPProof(t *testing.T) {
-	current := FRRConfigurationIdentity{UID: "uid-AAA", Generation: 3}
-	masters := []string{"master-1", "master-0"}
-
-	t.Run("ready when fresh valid proof matches identity", func(t *testing.T) {
-		g := NewWithT(t)
-		states := map[string]*FRRNodeStateStatusLite{
-			"master-0": stateWithProof(true, proofTime(-time.Minute), "uid-AAA", 3),
-			"master-1": stateWithProof(true, proofTime(-MaxProbeAge+time.Minute), "uid-AAA", 3),
-		}
-		out := EvaluateBGPVIPProof(current, masters, states, bridgeNow)
-		g.Expect(out).To(HaveLen(2))
-		for _, st := range out {
-			g.Expect(st.Ready).To(BeTrue())
-			g.Expect(st.Reason).To(Equal("ok"))
-			g.Expect(st.CurrentUID).To(Equal("uid-AAA"))
-		}
-		// Deterministically ordered.
-		g.Expect(out[0].Node).To(Equal("master-0"))
-		g.Expect(out[1].Node).To(Equal("master-1"))
-	})
-
-	t.Run("expected node missing cannot count as ready", func(t *testing.T) {
-		g := NewWithT(t)
-		states := map[string]*FRRNodeStateStatusLite{
-			"master-0": stateWithProof(true, proofTime(-time.Minute), "uid-AAA", 3),
-		}
-		out := EvaluateBGPVIPProof(current, masters, states, bridgeNow)
-		g.Expect(out[1].Node).To(Equal("master-1"))
-		g.Expect(out[1].Ready).To(BeFalse())
-		g.Expect(out[1].Reason).To(Equal("missing"))
-	})
-
-	t.Run("invalid proof cannot count as ready", func(t *testing.T) {
-		g := NewWithT(t)
-		states := map[string]*FRRNodeStateStatusLite{
-			"master-0": stateWithProof(false, proofTime(-time.Minute), "uid-AAA", 3),
-		}
-		out := EvaluateBGPVIPProof(current, []string{"master-0"}, states, bridgeNow)
-		g.Expect(out[0].Ready).To(BeFalse())
-		g.Expect(out[0].Reason).To(Equal("invalid-proof"))
-	})
-
-	t.Run("silent producer becomes stale", func(t *testing.T) {
-		g := NewWithT(t)
-		states := map[string]*FRRNodeStateStatusLite{
-			"master-0": stateWithProof(true, proofTime(-MaxProbeAge-time.Second), "uid-AAA", 3),
-		}
-		out := EvaluateBGPVIPProof(current, []string{"master-0"}, states, bridgeNow)
-		g.Expect(out[0].Ready).To(BeFalse())
-		g.Expect(out[0].Reason).To(Equal("stale"))
-	})
-
-	t.Run("future-dated evidence cannot count as ready", func(t *testing.T) {
-		g := NewWithT(t)
-		states := map[string]*FRRNodeStateStatusLite{
-			"master-0": stateWithProof(true, proofTime(time.Minute), "uid-AAA", 3),
-		}
-		out := EvaluateBGPVIPProof(current, []string{"master-0"}, states, bridgeNow)
-		g.Expect(out[0].Ready).To(BeFalse())
-		g.Expect(out[0].Reason).To(Equal("future-dated"))
-	})
-
-	t.Run("identity mismatch on generation", func(t *testing.T) {
-		g := NewWithT(t)
-		states := map[string]*FRRNodeStateStatusLite{
-			"master-0": stateWithProof(true, proofTime(-time.Minute), "uid-AAA", 4),
-		}
-		out := EvaluateBGPVIPProof(current, []string{"master-0"}, states, bridgeNow)
-		g.Expect(out[0].Ready).To(BeFalse())
-		g.Expect(out[0].Reason).To(Equal("identity-mismatch"))
-	})
-
-	t.Run("recovery returns to ready", func(t *testing.T) {
-		g := NewWithT(t)
-		// Before: stale. After: the producer resumes and reapplies.
-		stale := map[string]*FRRNodeStateStatusLite{
-			"master-0": stateWithProof(true, proofTime(-MaxProbeAge-time.Hour), "uid-AAA", 3),
-		}
-		g.Expect(EvaluateBGPVIPProof(current, []string{"master-0"}, stale, bridgeNow)[0].Ready).To(BeFalse())
-		fresh := map[string]*FRRNodeStateStatusLite{
-			"master-0": stateWithProof(true, proofTime(-30*time.Second), "uid-AAA", 3),
-		}
-		g.Expect(EvaluateBGPVIPProof(current, []string{"master-0"}, fresh, bridgeNow)[0].Ready).To(BeTrue())
-	})
-}
-
-func TestEvaluateBGPVIPProofUIDRecreation(t *testing.T) {
-	g := NewWithT(t)
-	current := FRRConfigurationIdentity{UID: "uid-NEW", Generation: 3}
-	// The node still advertises proof for the deleted object: same
-	// generation, old UID - and its stamp matches the old input, so
-	// currentProofValid is even true. Only the UID match catches it.
-	states := map[string]*FRRNodeStateStatusLite{
-		"master-0": stateWithProof(true, proofTime(-time.Minute), "uid-OLD", 3),
-	}
-	out := EvaluateBGPVIPProof(current, []string{"master-0"}, states, bridgeNow)
-	g.Expect(out[0].Ready).To(BeFalse())
-	g.Expect(out[0].Reason).To(Equal("identity-mismatch"))
-}
 
 func TestExpectedSessions(t *testing.T) {
 	g := NewWithT(t)
@@ -158,54 +37,7 @@ func TestExpectedSessions(t *testing.T) {
 	g.Expect(families).To(Equal(map[string]int{"ipv4": 4, "ipv6": 2}))
 }
 
-func TestParseFRRNodeStateStatus(t *testing.T) {
-	g := NewWithT(t)
-	// The dynamic client JSON-decodes the status, so numerics arrive as
-	// float64 - generation must survive that (regression: an int64-only
-	// type assertion silently zeroed it and permanently failed the
-	// identity match).
-	obj := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "frrk8s.metallb.io/v1beta1",
-		"kind":       "FRRNodeState",
-		"metadata":   map[string]any{"name": "master-0"},
-		"status": map[string]any{
-			"appliedRevisions": []any{map[string]any{
-				"namespace":  "openshift-frr-k8s",
-				"name":       "bgp-vip",
-				"uid":        "uid-AAA",
-				"generation": float64(3),
-			}},
-			"currentProofValid": true,
-			"probeTime":         "2026-12-16T11:59:00Z",
-		},
-	}}
-	st, err := ParseFRRNodeStateStatus(obj)
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(st.CurrentProofValid).To(BeTrue())
-	g.Expect(st.AppliedRevisions).To(Equal([]AppliedRevision{{
-		Namespace: "openshift-frr-k8s", Name: "bgp-vip", UID: "uid-AAA", Generation: 3,
-	}}))
-	g.Expect(st.ProbeTime.UTC().Format(time.RFC3339)).To(Equal("2026-12-16T11:59:00Z"))
-
-	// Boot state: no status at all decodes to zero values.
-	boot := &unstructured.Unstructured{Object: map[string]any{
-		"kind":     "FRRNodeState",
-		"metadata": map[string]any{"name": "master-0"},
-	}}
-	st, err = ParseFRRNodeStateStatus(boot)
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(st.AppliedRevisions).To(BeEmpty())
-	g.Expect(st.CurrentProofValid).To(BeFalse())
-	g.Expect(st.ProbeTime.IsZero()).To(BeTrue())
-
-	// Wrong kind is an error.
-	_, err = ParseFRRNodeStateStatus(&unstructured.Unstructured{Object: map[string]any{
-		"kind": "FRRConfiguration",
-	}})
-	g.Expect(err).To(HaveOccurred())
-}
-
-func TestParseFRRConfigurationSnapshot(t *testing.T) {
+func TestParseFRRConfigurationPeers(t *testing.T) {
 	g := NewWithT(t)
 	obj := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "frrk8s.metallb.io/v1beta1",
@@ -233,38 +65,35 @@ func TestParseFRRConfigurationSnapshot(t *testing.T) {
 			},
 		},
 	}}
-	snap, err := ParseFRRConfigurationSnapshot(obj)
+	peers, err := ParseFRRConfigurationPeers(obj)
 	g.Expect(err).NotTo(HaveOccurred())
-	// Identity and peers come from ONE object: the exact rendered CR the
-	// nodes are proving against.
-	g.Expect(snap.Identity).To(Equal(FRRConfigurationIdentity{UID: "uid-AAA", Generation: 3}))
-	g.Expect(snap.Peers).To(Equal([]string{"192.168.111.1", "fd2e:6f44:5dd8:c956::1"}))
+	g.Expect(peers).To(Equal([]string{"192.168.111.1", "fd2e:6f44:5dd8:c956::1"}))
 
 	// No neighbors is a valid EMPTY expectation, not a read failure.
-	empty, err := ParseFRRConfigurationSnapshot(&unstructured.Unstructured{Object: map[string]any{
+	empty, err := ParseFRRConfigurationPeers(&unstructured.Unstructured{Object: map[string]any{
 		"kind":     "FRRConfiguration",
-		"metadata": map[string]any{"name": "bgp-vip", "uid": "uid-B", "generation": int64(1)},
+		"metadata": map[string]any{"name": "bgp-vip"},
 		"spec": map[string]any{
 			"bgp": map[string]any{"routers": []any{}},
 		},
 	}})
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(empty.Peers).To(BeEmpty())
+	g.Expect(empty).To(BeEmpty())
 
-	// Malformed inventory fails closed: wrong kind, nil object, or a
-	// neighbor without an address must be an error, never a partial
+	// Structural problems must fail closed: wrong kind, nil object, or a
+	// neighbor without an address is an error, never a partial
 	// expectation.
-	_, err = ParseFRRConfigurationSnapshot(&unstructured.Unstructured{Object: map[string]any{
+	_, err = ParseFRRConfigurationPeers(&unstructured.Unstructured{Object: map[string]any{
 		"kind": "FRRNodeState",
 	}})
 	g.Expect(err).To(HaveOccurred())
 
-	_, err = ParseFRRConfigurationSnapshot(nil)
+	_, err = ParseFRRConfigurationPeers(nil)
 	g.Expect(err).To(HaveOccurred())
 
-	_, err = ParseFRRConfigurationSnapshot(&unstructured.Unstructured{Object: map[string]any{
+	_, err = ParseFRRConfigurationPeers(&unstructured.Unstructured{Object: map[string]any{
 		"kind":     "FRRConfiguration",
-		"metadata": map[string]any{"name": "bgp-vip", "uid": "uid-C", "generation": int64(2)},
+		"metadata": map[string]any{"name": "bgp-vip"},
 		"spec": map[string]any{
 			"bgp": map[string]any{
 				"routers": []any{
@@ -282,8 +111,7 @@ func TestParseFRRConfigurationSnapshot(t *testing.T) {
 func TestExpectedMasters(t *testing.T) {
 	g := NewWithT(t)
 	// The control-plane role label is present-but-EMPTY on OpenShift
-	// nodes; membership must be keyed on presence, never on value
-	// (regression: a value comparison skipped every master).
+	// nodes; membership must be keyed on presence, never on value.
 	nodes := &corev1.NodeList{Items: []corev1.Node{
 		{ObjectMeta: metav1.ObjectMeta{
 			Name:   "master-2",
@@ -301,4 +129,36 @@ func TestExpectedMasters(t *testing.T) {
 	}}
 	g.Expect(ExpectedMasters(nodes)).To(Equal([]string{"master-0", "master-2"}))
 	g.Expect(ExpectedMasters(&corev1.NodeList{})).To(BeEmpty())
+}
+
+func TestExpectedSetRevisions(t *testing.T) {
+	g := NewWithT(t)
+
+	v4 := ExpectedSessions([]string{"master-0", "master-1"}, []string{"192.168.111.1"})
+	v6 := ExpectedSessions([]string{"master-0", "master-1"}, []string{"fd2e:6f44:5dd8:c956::1"})
+	revs := ExpectedSetRevisions(append(append([]ExpectedSession{}, v4...), v6...))
+
+	// Idempotent: republishing the same set keeps the identity.
+	g.Expect(ExpectedSetRevisions(append(append([]ExpectedSession{}, v4...), v6...))).To(Equal(revs))
+	// Order-independent: the same pairs in any order hash identically.
+	shuffled := append(append([]ExpectedSession{}, v6...), v4...)
+	g.Expect(ExpectedSetRevisions(shuffled)).To(Equal(revs))
+	// Both families have distinct, non-empty identities.
+	g.Expect(revs["ipv4"]).NotTo(BeEmpty())
+	g.Expect(revs["ipv6"]).NotTo(BeEmpty())
+	g.Expect(revs["ipv4"]).NotTo(Equal(revs["ipv6"]))
+
+	// A peer-set change changes the family's identity...
+	changed := ExpectedSessions([]string{"master-0", "master-1"}, []string{"10.0.0.7"})
+	revs2 := ExpectedSetRevisions(append(append([]ExpectedSession{}, changed...), v6...))
+	g.Expect(revs2["ipv4"]).NotTo(Equal(revs["ipv4"]))
+	// ...but leaves the OTHER family's identity untouched: an IPv4
+	// membership change must not reset an IPv6 alert's hold.
+	g.Expect(revs2["ipv6"]).To(Equal(revs["ipv6"]))
+
+	// A master-inventory change is also a set change.
+	revs3 := ExpectedSetRevisions(append(append([]ExpectedSession{}, v4...), v6...))
+	moreMasters := ExpectedSessions([]string{"master-0", "master-1", "master-2"}, []string{"192.168.111.1"})
+	revs4 := ExpectedSetRevisions(moreMasters)
+	g.Expect(revs4["ipv4"]).NotTo(Equal(revs3["ipv4"]))
 }
