@@ -567,6 +567,16 @@ func Test_renderNetworkDiagnostics(t *testing.T) {
 		})
 	}
 
+	t.Run("target owns both ServiceAccount fields", func(t *testing.T) {
+		g := NewWithT(t)
+		objs, err := renderNetworkDiagnostics(&operv1.NetworkSpec{}, &configv1.NetworkSpec{}, fakeBootstrapResult(), manifestDir)
+		g.Expect(err).NotTo(HaveOccurred())
+
+		daemonSet := mustFindRenderedObj[*appsv1.DaemonSet](t, objs, "DaemonSet", "network-check-target")
+		g.Expect(daemonSet.Spec.Template.Spec.ServiceAccountName).To(Equal("network-check-target"))
+		g.Expect(daemonSet.Spec.Template.Spec).To(HaveField("DeprecatedServiceAccount", Equal("network-check-target")))
+	})
+
 	// Test TLS args rendering for network-check-source
 	t.Run("TLS args rendering", func(t *testing.T) {
 		testTLSArgRendering(t, "network-check-source", "", "", func(t *testing.T, tlsProfile bootstrap.TLSProfile) string {
@@ -719,6 +729,20 @@ func Test_renderFRRStatusCleanerStrategy(t *testing.T) {
 }
 
 func Test_renderNetworkingConsolePlugin(t *testing.T) {
+	t.Run("owns both ServiceAccount fields", func(t *testing.T) {
+		g := NewWithT(t)
+		t.Setenv("NETWORKING_CONSOLE_PLUGIN_IMAGE", "test-networking-console-plugin:latest")
+		bootstrapResult := fakeBootstrapResult()
+		bootstrapResult.Infra.ConsolePluginCRDExists = true
+
+		objs, err := renderNetworkingConsolePlugin(manifestDir, bootstrapResult)
+		g.Expect(err).NotTo(HaveOccurred())
+
+		deployment := mustFindRenderedObj[*appsv1.Deployment](t, objs, "Deployment", "networking-console-plugin")
+		g.Expect(deployment.Spec.Template.Spec.ServiceAccountName).To(Equal("networking-console-plugin"))
+		g.Expect(deployment.Spec.Template.Spec).To(HaveField("DeprecatedServiceAccount", Equal("networking-console-plugin")))
+	})
+
 	renderAndFindNginxConfig := func(t *testing.T, tlsProfile bootstrap.TLSProfile) string {
 		g := NewWithT(t)
 		t.Setenv("NETWORKING_CONSOLE_PLUGIN_IMAGE", "quay.io/openshift/networking-console-plugin:latest")
