@@ -139,9 +139,16 @@ func convertTLSVersionToNginx(version configv1.TLSProtocolVersion) string {
 }
 
 // tlsGroupsToNginxCurves converts OpenShift TLS groups to NGINX ssl_ecdh_curve format.
-// All OCP TLSGroup values (including post-quantum MLKEM curves) are supported by
-// nginx with OpenSSL 3.5+, which is available in OCP 5.0 base images.
 func tlsGroupsToNginxCurves(groups []configv1.TLSGroup) string {
+	// In FIPS mode, nginx uses the OpenSSL FIPS provider. By default, the provider offers only
+	// FIPS-approved groups, so non-approved ones are omitted. When the TLS profile carries groups,
+	// the rendered ssl_ecdh_curve overrides those defaults. If there's any non-approved groups,
+	// the provider rejects the groups list, and nginx fails to start. So we must explicitly filter
+	// non-FIPS-approved groups.
+	if crypto.IsFIPSEnabled() {
+		groups = crypto.FIPSApprovedTLSGroups(groups)
+	}
+
 	curves := make([]string, len(groups))
 	for i, group := range groups {
 		curves[i] = string(group)
