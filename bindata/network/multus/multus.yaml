@@ -672,8 +672,6 @@ spec:
         volumeMounts:
           - name: cni-net-dir
             mountPath: /host/etc/cni/net.d
-          - name: cron-scheduler-configmap
-            mountPath: /cron-schedule
         env:
         - name: NODENAME
           valueFrom:
@@ -692,14 +690,100 @@ spec:
         - name: cni-net-dir
           hostPath:
             path: {{ .SystemCNIConfDir }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: whereabouts-ip-reconciler
+  namespace: openshift-multus
+  annotations:
+    kubernetes.io/description: |
+      This deployment periodically releases Whereabouts IP allocations
+      whose pods no longer exist
+    release.openshift.io/version: "{{.ReleaseVersion}}"
+spec:
+  # ip-reconciler has no leader election: never run more than one replica.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: whereabouts-ip-reconciler
+  template:
+    metadata:
+      annotations:
+        target.workload.openshift.io/management: '{"effect": "PreferredDuringScheduling"}'
+      labels:
+        app: whereabouts-ip-reconciler
+    spec:
+      nodeSelector:
+        kubernetes.io/os: linux
+      serviceAccountName: multus-ancillary-tools
+      priorityClassName: "system-node-critical"
+      # Do not tolerate NoExecute, so that the pod is evicted from a dead node.
+      tolerations:
+      - key: node-role.kubernetes.io/master
+        operator: Exists
+        effect: NoSchedule
+      containers:
+      - name: whereabouts-ip-reconciler
+        image: {{.WhereaboutsImage}}
+        command:
+        - /usr/src/whereabouts/bin/ip-reconciler
+        args:
+        - -log-level
+        - debug
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          # The image defaults to root and SCCs do not apply to this namespace.
+          runAsUser: 65534
+          seccompProfile:
+            type: RuntimeDefault
+        resources:
+          requests:
+            cpu: "50m"
+            memory: "50Mi"
+        terminationMessagePolicy: FallbackToLogsOnError
+        volumeMounts:
         - name: cron-scheduler-configmap
-          configMap:
-            name: whereabouts-config
-            optional: true
-            defaultMode: 0744
-            items:
-            - key: reconciler_cron_expression
-              path: config
+          mountPath: /cron-schedule
+        - name: whereabouts-flatfile-configmap
+          mountPath: /etc/cni/net.d/whereabouts.d
+      volumes:
+      # Optional user-provided schedule.
+      - name: cron-scheduler-configmap
+        configMap:
+          name: whereabouts-config
+          optional: true
+          defaultMode: 0744
+          items:
+          - key: reconciler_cron_expression
+            path: config
+      # Default schedule, read when the user does not provide one.
+      - name: whereabouts-flatfile-configmap
+        configMap:
+          name: whereabouts-flatfile-config
+---
+kind: NetworkPolicy
+apiVersion: networking.k8s.io/v1
+metadata:
+  name: whereabouts-ip-reconciler
+  namespace: openshift-multus
+spec:
+  podSelector:
+    matchLabels:
+      app: whereabouts-ip-reconciler
+  policyTypes:
+    - Ingress
+    - Egress
+  egress:
+    # Allow to apiserver; currently requires allow all
+    - {}
 ---
 apiVersion: apps/v1
 kind: Deployment
