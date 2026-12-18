@@ -72,7 +72,7 @@ spec:
             protocol: TCP
         resources:
           requests:
-            memory: 40Mi
+            memory: 140Mi
             cpu: 10m
         volumeMounts:
         - name: metrics-certs
