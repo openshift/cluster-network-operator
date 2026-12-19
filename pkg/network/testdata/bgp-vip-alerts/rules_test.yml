@@ -1,0 +1,671 @@
+# promtool rule unit tests for the CNO-only BGP VIP session-loss warning
+# (OPNET-838). rules.prom.yml is the rendered PrometheusRule groups for a
+# dual-stack BGP VIP cluster (one IPv4 and one IPv6 default peer, three
+# control-plane nodes) and is kept in sync with
+# bindata/network/frr-k8s/alert-rules.yaml by TestRenderBGPVIPAlertRuleGolden
+# in pkg/network/bgp_vip_alerts_test.go.
+#
+# The warning needs NO proof of applied configuration: it compares the
+# STOCK frr-k8s collector's session observations with CNO's expected
+# inventory. promtool evaluates on a synthetic clock starting at the Unix
+# epoch, so time() in the rule is deterministic: the observation bound
+# (timestamp checks) is exercised exactly.
+#
+# Run: promtool test rules pkg/network/testdata/bgp-vip-alerts/rules_test.yml
+rule_files:
+  - rules.prom.yml
+
+evaluation_interval: 1m
+
+tests:
+  # T1: healthy dual-stack cluster - both families up - no alerts, ever.
+  - interval: 1m
+    input_series:
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-0",peer="192.168.111.1",family="ipv4",revision="A"}'
+        values: '1+0x120'
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-1",peer="192.168.111.1",family="ipv4",revision="A"}'
+        values: '1+0x120'
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-2",peer="192.168.111.1",family="ipv4",revision="A"}'
+        values: '1+0x120'
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-0",peer="fd2e:6f44:5dd8:c956::1",family="ipv6",revision="B"}'
+        values: '1+0x120'
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-1",peer="fd2e:6f44:5dd8:c956::1",family="ipv6",revision="B"}'
+        values: '1+0x120'
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-2",peer="fd2e:6f44:5dd8:c956::1",family="ipv6",revision="B"}'
+        values: '1+0x120'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.1:9141",peer="192.168.111.1",vrf="default",node="master-0"}'
+        values: '1+0x120'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.2:9141",peer="192.168.111.1",vrf="default",node="master-1"}'
+        values: '1+0x120'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.3:9141",peer="192.168.111.1",vrf="default",node="master-2"}'
+        values: '1+0x120'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.1:9141",peer="fd2e:6f44:5dd8:c956::1",vrf="default",node="master-0"}'
+        values: '1+0x120'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.2:9141",peer="fd2e:6f44:5dd8:c956::1",vrf="default",node="master-1"}'
+        values: '1+0x120'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.3:9141",peer="fd2e:6f44:5dd8:c956::1",vrf="default",node="master-2"}'
+        values: '1+0x120'
+      - series: 'up{job="frr-k8s-master-monitor",instance="10.0.0.1:9141",node="master-0"}'
+        values: '1+0x120'
+      - series: 'up{job="frr-k8s-master-monitor",instance="10.0.0.2:9141",node="master-1"}'
+        values: '1+0x120'
+      - series: 'up{job="frr-k8s-master-monitor",instance="10.0.0.3:9141",node="master-2"}'
+        values: '1+0x120'
+      - series: 'frrk8s_scrape_success{collector="bgp",job="frr-k8s-master-monitor",instance="10.0.0.1:9141",node="master-0"}'
+        values: '1+0x120'
+      - series: 'frrk8s_scrape_success{collector="bgp",job="frr-k8s-master-monitor",instance="10.0.0.2:9141",node="master-1"}'
+        values: '1+0x120'
+      - series: 'frrk8s_scrape_success{collector="bgp",job="frr-k8s-master-monitor",instance="10.0.0.3:9141",node="master-2"}'
+        values: '1+0x120'
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: BGPVIPSessionLoss
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: BGPVIPMetricsCollectorFailed
+        exp_alerts: []
+
+  # T2: sustained all-down in one family only - the IPv4 sessions are
+  # down everywhere while IPv6 stays up. Dual-stack isolation: only the
+  # ipv4 family fires, and only after the 30m sustained window.
+  - interval: 1m
+    input_series:
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-0",peer="192.168.111.1",family="ipv4",revision="A"}'
+        values: '1+0x120'
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-1",peer="192.168.111.1",family="ipv4",revision="A"}'
+        values: '1+0x120'
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-2",peer="192.168.111.1",family="ipv4",revision="A"}'
+        values: '1+0x120'
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-0",peer="fd2e:6f44:5dd8:c956::1",family="ipv6",revision="B"}'
+        values: '1+0x120'
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-1",peer="fd2e:6f44:5dd8:c956::1",family="ipv6",revision="B"}'
+        values: '1+0x120'
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-2",peer="fd2e:6f44:5dd8:c956::1",family="ipv6",revision="B"}'
+        values: '1+0x120'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.1:9141",peer="192.168.111.1",vrf="default",node="master-0"}'
+        values: '0+0x120'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.2:9141",peer="192.168.111.1",vrf="default",node="master-1"}'
+        values: '0+0x120'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.3:9141",peer="192.168.111.1",vrf="default",node="master-2"}'
+        values: '0+0x120'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.1:9141",peer="fd2e:6f44:5dd8:c956::1",vrf="default",node="master-0"}'
+        values: '1+0x120'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.2:9141",peer="fd2e:6f44:5dd8:c956::1",vrf="default",node="master-1"}'
+        values: '1+0x120'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.3:9141",peer="fd2e:6f44:5dd8:c956::1",vrf="default",node="master-2"}'
+        values: '1+0x120'
+      - series: 'up{job="frr-k8s-master-monitor",instance="10.0.0.1:9141",node="master-0"}'
+        values: '1+0x120'
+      - series: 'up{job="frr-k8s-master-monitor",instance="10.0.0.2:9141",node="master-1"}'
+        values: '1+0x120'
+      - series: 'up{job="frr-k8s-master-monitor",instance="10.0.0.3:9141",node="master-2"}'
+        values: '1+0x120'
+      - series: 'frrk8s_scrape_success{collector="bgp",job="frr-k8s-master-monitor",instance="10.0.0.1:9141",node="master-0"}'
+        values: '1+0x120'
+      - series: 'frrk8s_scrape_success{collector="bgp",job="frr-k8s-master-monitor",instance="10.0.0.2:9141",node="master-1"}'
+        values: '1+0x120'
+      - series: 'frrk8s_scrape_success{collector="bgp",job="frr-k8s-master-monitor",instance="10.0.0.3:9141",node="master-2"}'
+        values: '1+0x120'
+    alert_rule_test:
+      # Pending, not firing: the sustained window has not elapsed.
+      - eval_time: 15m
+        alertname: BGPVIPSessionLoss
+        exp_alerts: []
+      # Firing for exactly the down family; the up family never joins.
+      - eval_time: 31m
+        alertname: BGPVIPSessionLoss
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              family: ipv4
+              revision: A
+              alertname: BGPVIPSessionLoss
+            exp_annotations:
+              summary: BGP VIP control-plane peering for address family ipv4 is down
+              description: |
+                Every BGP VIP session serving address family ipv4 has been observed
+                down (not Established) for the sustained window on every independently expected
+                control-plane node, by healthy companion scrape targets. This is an observed
+                peering symptom only: it does not claim to know which configuration revision FRR
+                applied, does not prove that a specific VIP stopped being advertised, that the
+                upstream router lost the route, or that clients lost reachability. A pair without
+                fresh telemetry is unknown, not down. If BGPVIPMetricsCollectorFailed or
+                TargetDown is firing, the session state is unknown rather than recovered.
+              runbook_url: https://github.com/openshift/runbooks/blob/master/alerts/cluster-network-operator/BGPVIPSessionLoss.md
+
+  # T3: unrelated peers and other vrfs down while every expected session
+  # is up - the (node, peer, vrf)-scoped match ignores them entirely. The
+  # boot-file override peer (192.168.111.9) is NOT in the rendered
+  # expected set - hostOverrides reach only the boot peers file and are
+  # replaced at the CR handoff - so its down sessions never join.
+  - interval: 1m
+    input_series:
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-0",peer="192.168.111.1",family="ipv4",revision="A"}'
+        values: '1+0x120'
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-1",peer="192.168.111.1",family="ipv4",revision="A"}'
+        values: '1+0x120'
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-2",peer="192.168.111.1",family="ipv4",revision="A"}'
+        values: '1+0x120'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.1:9141",peer="192.168.111.1",vrf="default",node="master-0"}'
+        values: '1+0x120'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.2:9141",peer="192.168.111.1",vrf="default",node="master-1"}'
+        values: '1+0x120'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.3:9141",peer="192.168.111.1",vrf="default",node="master-2"}'
+        values: '1+0x120'
+      # A boot-file override peer: down on every master, but never in
+      # the rendered expected set.
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.1:9141",peer="192.168.111.9",vrf="default",node="master-0"}'
+        values: '0+0x120'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.2:9141",peer="192.168.111.9",vrf="default",node="master-1"}'
+        values: '0+0x120'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.3:9141",peer="192.168.111.9",vrf="default",node="master-2"}'
+        values: '0+0x120'
+      # Same expected peer address in another vrf (EVPN): excluded by the
+      # vrf pin even while down.
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.1:9141",peer="192.168.111.1",vrf="evpn-red",node="master-0"}'
+        values: '0+0x120'
+      # A worker-target series that happens to be down.
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-monitor-service",instance="10.0.0.99:9141",peer="192.168.111.1",vrf="default",node="worker-0"}'
+        values: '0+0x120'
+      - series: 'up{job="frr-k8s-master-monitor",instance="10.0.0.1:9141",node="master-0"}'
+        values: '1+0x120'
+      - series: 'up{job="frr-k8s-master-monitor",instance="10.0.0.2:9141",node="master-1"}'
+        values: '1+0x120'
+      - series: 'up{job="frr-k8s-master-monitor",instance="10.0.0.3:9141",node="master-2"}'
+        values: '1+0x120'
+      - series: 'frrk8s_scrape_success{collector="bgp",job="frr-k8s-master-monitor",instance="10.0.0.1:9141",node="master-0"}'
+        values: '1+0x120'
+      - series: 'frrk8s_scrape_success{collector="bgp",job="frr-k8s-master-monitor",instance="10.0.0.2:9141",node="master-1"}'
+        values: '1+0x120'
+      - series: 'frrk8s_scrape_success{collector="bgp",job="frr-k8s-master-monitor",instance="10.0.0.3:9141",node="master-2"}'
+        values: '1+0x120'
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: BGPVIPSessionLoss
+        exp_alerts: []
+
+  # T4: peer-set change during the hold - the expected inventory gains a
+  # second IPv4 peer at t=21m (CNO re-renders the bgp-vip
+  # FRRConfiguration). The new peer's session is not yet observed as
+  # down, so the all-down condition drops for a full evaluation cycle
+  # and the 30m hold RESETS: the alert must not fire at 31m (it would
+  # have, for the original peer alone). Only after the new peer is also
+  # observed down does the hold restart, firing at ~52m.
+  - interval: 1m
+    input_series:
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-0",peer="192.168.111.1",family="ipv4",revision="A"}'
+        values: '1x20 0+0x100'
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-0",peer="192.168.111.1",family="ipv4",revision="B"}'
+        values: '0x20 1+0x100'
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-1",peer="192.168.111.1",family="ipv4",revision="A"}'
+        values: '1x20 0+0x100'
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-1",peer="192.168.111.1",family="ipv4",revision="B"}'
+        values: '0x20 1+0x100'
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-2",peer="192.168.111.1",family="ipv4",revision="A"}'
+        values: '1x20 0+0x100'
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-2",peer="192.168.111.1",family="ipv4",revision="B"}'
+        values: '0x20 1+0x100'
+      # The new peer joins the expected inventory at t=21m.
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-0",peer="10.0.0.7",family="ipv4",revision="B"}'
+        values: '0x20 1+0x100'
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-1",peer="10.0.0.7",family="ipv4",revision="B"}'
+        values: '0x20 1+0x100'
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-2",peer="10.0.0.7",family="ipv4",revision="B"}'
+        values: '0x20 1+0x100'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.1:9141",peer="192.168.111.1",vrf="default",node="master-0"}'
+        values: '0+0x120'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.2:9141",peer="192.168.111.1",vrf="default",node="master-1"}'
+        values: '0+0x120'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.3:9141",peer="192.168.111.1",vrf="default",node="master-2"}'
+        values: '0+0x120'
+      # The new peer was established before it became expected, then
+      # goes down at t=22m - one unobserved/up evaluation at 21m resets
+      # the hold before the down evidence starts accumulating.
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.1:9141",peer="10.0.0.7",vrf="default",node="master-0"}'
+        values: '1x21 0+0x99'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.2:9141",peer="10.0.0.7",vrf="default",node="master-1"}'
+        values: '1x21 0+0x99'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.3:9141",peer="10.0.0.7",vrf="default",node="master-2"}'
+        values: '1x21 0+0x99'
+      - series: 'up{job="frr-k8s-master-monitor",instance="10.0.0.1:9141",node="master-0"}'
+        values: '1+0x120'
+      - series: 'up{job="frr-k8s-master-monitor",instance="10.0.0.2:9141",node="master-1"}'
+        values: '1+0x120'
+      - series: 'up{job="frr-k8s-master-monitor",instance="10.0.0.3:9141",node="master-2"}'
+        values: '1+0x120'
+      - series: 'frrk8s_scrape_success{collector="bgp",job="frr-k8s-master-monitor",instance="10.0.0.1:9141",node="master-0"}'
+        values: '1+0x120'
+      - series: 'frrk8s_scrape_success{collector="bgp",job="frr-k8s-master-monitor",instance="10.0.0.2:9141",node="master-1"}'
+        values: '1+0x120'
+      - series: 'frrk8s_scrape_success{collector="bgp",job="frr-k8s-master-monitor",instance="10.0.0.3:9141",node="master-2"}'
+        values: '1+0x120'
+    alert_rule_test:
+      # Without the reset the alert would fire here (30m after t=1m).
+      - eval_time: 31m
+        alertname: BGPVIPSessionLoss
+        exp_alerts: []
+      # The hold restarted at t=22m when the new peer was first
+      # observed down: firing from t=52m, under the post-change identity.
+      - eval_time: 55m
+        alertname: BGPVIPSessionLoss
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              family: ipv4
+              revision: B
+              alertname: BGPVIPSessionLoss
+            exp_annotations:
+              summary: BGP VIP control-plane peering for address family ipv4 is down
+              description: |
+                Every BGP VIP session serving address family ipv4 has been observed
+                down (not Established) for the sustained window on every independently expected
+                control-plane node, by healthy companion scrape targets. This is an observed
+                peering symptom only: it does not claim to know which configuration revision FRR
+                applied, does not prove that a specific VIP stopped being advertised, that the
+                upstream router lost the route, or that clients lost reachability. A pair without
+                fresh telemetry is unknown, not down. If BGPVIPMetricsCollectorFailed or
+                TargetDown is firing, the session state is unknown rather than recovered.
+              runbook_url: https://github.com/openshift/runbooks/blob/master/alerts/cluster-network-operator/BGPVIPSessionLoss.md
+
+  # T5: recovery - all IPv4 sessions down for 20 minutes, then
+  # Established again. The sustained window (30m) never elapses, so the
+  # alert never fires; only a positive Established observation counts as
+  # recovery.
+  - interval: 1m
+    input_series:
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-0",peer="192.168.111.1",family="ipv4",revision="A"}'
+        values: '1+0x120'
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-1",peer="192.168.111.1",family="ipv4",revision="A"}'
+        values: '1+0x120'
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-2",peer="192.168.111.1",family="ipv4",revision="A"}'
+        values: '1+0x120'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.1:9141",peer="192.168.111.1",vrf="default",node="master-0"}'
+        values: '0x20 1+0x100'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.2:9141",peer="192.168.111.1",vrf="default",node="master-1"}'
+        values: '0x20 1+0x100'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.3:9141",peer="192.168.111.1",vrf="default",node="master-2"}'
+        values: '0x20 1+0x100'
+      - series: 'up{job="frr-k8s-master-monitor",instance="10.0.0.1:9141",node="master-0"}'
+        values: '1+0x120'
+      - series: 'up{job="frr-k8s-master-monitor",instance="10.0.0.2:9141",node="master-1"}'
+        values: '1+0x120'
+      - series: 'up{job="frr-k8s-master-monitor",instance="10.0.0.3:9141",node="master-2"}'
+        values: '1+0x120'
+      - series: 'frrk8s_scrape_success{collector="bgp",job="frr-k8s-master-monitor",instance="10.0.0.1:9141",node="master-0"}'
+        values: '1+0x120'
+      - series: 'frrk8s_scrape_success{collector="bgp",job="frr-k8s-master-monitor",instance="10.0.0.2:9141",node="master-1"}'
+        values: '1+0x120'
+      - series: 'frrk8s_scrape_success{collector="bgp",job="frr-k8s-master-monitor",instance="10.0.0.3:9141",node="master-2"}'
+        values: '1+0x120'
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: BGPVIPSessionLoss
+        exp_alerts: []
+
+  # T6: telemetry disappears just before the hold expires - every session
+  # observed down and the target healthy until t=27m, then the companion
+  # stops producing samples entirely (target gone: up and scrape_success
+  # series end with it). A stale down sample must NOT carry the condition
+  # through the 30m hold: only fresh observations count, so the alert
+  # never fires.
+  - interval: 1m
+    input_series:
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-0",peer="192.168.111.1",family="ipv4",revision="A"}'
+        values: '1+0x120'
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-1",peer="192.168.111.1",family="ipv4",revision="A"}'
+        values: '1+0x120'
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-2",peer="192.168.111.1",family="ipv4",revision="A"}'
+        values: '1+0x120'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.1:9141",peer="192.168.111.1",vrf="default",node="master-0"}'
+        values: '0x28'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.2:9141",peer="192.168.111.1",vrf="default",node="master-1"}'
+        values: '0x28'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.3:9141",peer="192.168.111.1",vrf="default",node="master-2"}'
+        values: '0x28'
+      - series: 'up{job="frr-k8s-master-monitor",instance="10.0.0.1:9141",node="master-0"}'
+        values: '1x28'
+      - series: 'up{job="frr-k8s-master-monitor",instance="10.0.0.2:9141",node="master-1"}'
+        values: '1x28'
+      - series: 'up{job="frr-k8s-master-monitor",instance="10.0.0.3:9141",node="master-2"}'
+        values: '1x28'
+      - series: 'frrk8s_scrape_success{collector="bgp",job="frr-k8s-master-monitor",instance="10.0.0.1:9141",node="master-0"}'
+        values: '1x28'
+      - series: 'frrk8s_scrape_success{collector="bgp",job="frr-k8s-master-monitor",instance="10.0.0.2:9141",node="master-1"}'
+        values: '1x28'
+      - series: 'frrk8s_scrape_success{collector="bgp",job="frr-k8s-master-monitor",instance="10.0.0.3:9141",node="master-2"}'
+        values: '1x28'
+    alert_rule_test:
+      - eval_time: 31m
+        alertname: BGPVIPSessionLoss
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: BGPVIPSessionLoss
+        exp_alerts: []
+
+  # T7: duplicate up/down samples for one pair - master-0's expected
+  # session is Established on its live target all along, but a duplicate
+  # target (pod restart overlap) kept reporting it down until t=30m. The
+  # duplicate's stale down sample must not mask the conflicting FRESH
+  # Established sample: the pair never counts as observed down, so with
+  # the other two nodes genuinely down the count never matches and the
+  # alert must not fire. masters 1 and 2 are fully confirmed down
+  # (healthy targets), so master-0 is the only thing that can block.
+  - interval: 1m
+    input_series:
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-0",peer="192.168.111.1",family="ipv4",revision="A"}'
+        values: '1+0x120'
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-1",peer="192.168.111.1",family="ipv4",revision="A"}'
+        values: '1+0x120'
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-2",peer="192.168.111.1",family="ipv4",revision="A"}'
+        values: '1+0x120'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.10:9141",peer="192.168.111.1",vrf="default",node="master-0"}'
+        values: '1+0x120'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.1:9141",peer="192.168.111.1",vrf="default",node="master-0"}'
+        values: '0x31'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.2:9141",peer="192.168.111.1",vrf="default",node="master-1"}'
+        values: '0+0x120'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.3:9141",peer="192.168.111.1",vrf="default",node="master-2"}'
+        values: '0+0x120'
+      - series: 'up{job="frr-k8s-master-monitor",instance="10.0.0.10:9141",node="master-0"}'
+        values: '1+0x120'
+      - series: 'up{job="frr-k8s-master-monitor",instance="10.0.0.1:9141",node="master-0"}'
+        values: '1x31'
+      - series: 'up{job="frr-k8s-master-monitor",instance="10.0.0.2:9141",node="master-1"}'
+        values: '1+0x120'
+      - series: 'up{job="frr-k8s-master-monitor",instance="10.0.0.3:9141",node="master-2"}'
+        values: '1+0x120'
+      - series: 'frrk8s_scrape_success{collector="bgp",job="frr-k8s-master-monitor",instance="10.0.0.10:9141",node="master-0"}'
+        values: '1+0x120'
+      - series: 'frrk8s_scrape_success{collector="bgp",job="frr-k8s-master-monitor",instance="10.0.0.1:9141",node="master-0"}'
+        values: '1x31'
+      - series: 'frrk8s_scrape_success{collector="bgp",job="frr-k8s-master-monitor",instance="10.0.0.2:9141",node="master-1"}'
+        values: '1+0x120'
+      - series: 'frrk8s_scrape_success{collector="bgp",job="frr-k8s-master-monitor",instance="10.0.0.3:9141",node="master-2"}'
+        values: '1+0x120'
+    alert_rule_test:
+      # 31m: the duplicate's down sample (t=30m) is still inside the
+      # freshness bound - only the fresh Established sample blocks it.
+      - eval_time: 31m
+        alertname: BGPVIPSessionLoss
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: BGPVIPSessionLoss
+        exp_alerts: []
+
+  # T8: companion restart just before the hold expires - master-0's OLD
+  # target reports the session down through t=29m, then fails (up goes 0
+  # at t=30m, its collector stops writing). Its healthy REPLACEMENT on
+  # the same node is up and collecting, but has no sample for this peer
+  # yet. The old target's down sample must not be validated by the
+  # replacement's health: down observation, up and collector success
+  # must come from the SAME target, so the pair drops out and the
+  # warning stays silent.
+  - interval: 1m
+    input_series:
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-0",peer="192.168.111.1",family="ipv4",revision="A"}'
+        values: '1+0x120'
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-1",peer="192.168.111.1",family="ipv4",revision="A"}'
+        values: '1+0x120'
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-2",peer="192.168.111.1",family="ipv4",revision="A"}'
+        values: '1+0x120'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.1:9141",peer="192.168.111.1",vrf="default",node="master-0"}'
+        values: '0x29'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.2:9141",peer="192.168.111.1",vrf="default",node="master-1"}'
+        values: '0+0x120'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.3:9141",peer="192.168.111.1",vrf="default",node="master-2"}'
+        values: '0+0x120'
+      # The old target: healthy until t=29m, then failing - up goes 0
+      # and its collector stops producing samples.
+      - series: 'up{job="frr-k8s-master-monitor",instance="10.0.0.1:9141",node="master-0"}'
+        values: '1x29 0+0x91'
+      - series: 'frrk8s_scrape_success{collector="bgp",job="frr-k8s-master-monitor",instance="10.0.0.1:9141",node="master-0"}'
+        values: '1x29'
+      # The healthy replacement on master-0: up and collecting, but no
+      # session sample for this peer yet.
+      - series: 'up{job="frr-k8s-master-monitor",instance="10.0.0.11:9141",node="master-0"}'
+        values: '1+0x120'
+      - series: 'frrk8s_scrape_success{collector="bgp",job="frr-k8s-master-monitor",instance="10.0.0.11:9141",node="master-0"}'
+        values: '1+0x120'
+      - series: 'up{job="frr-k8s-master-monitor",instance="10.0.0.2:9141",node="master-1"}'
+        values: '1+0x120'
+      - series: 'up{job="frr-k8s-master-monitor",instance="10.0.0.3:9141",node="master-2"}'
+        values: '1+0x120'
+      - series: 'frrk8s_scrape_success{collector="bgp",job="frr-k8s-master-monitor",instance="10.0.0.2:9141",node="master-1"}'
+        values: '1+0x120'
+      - series: 'frrk8s_scrape_success{collector="bgp",job="frr-k8s-master-monitor",instance="10.0.0.3:9141",node="master-2"}'
+        values: '1+0x120'
+    alert_rule_test:
+      - eval_time: 31m
+        alertname: BGPVIPSessionLoss
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: BGPVIPSessionLoss
+        exp_alerts: []
+
+  # T9: telemetry health - the collector on one node fails to read FRR
+  # state while its scrape target stays up: BGPVIPMetricsCollectorFailed
+  # fires for that node after 5 minutes.
+  - interval: 1m
+    input_series:
+      - series: 'frrk8s_scrape_success{collector="bgp",job="frr-k8s-master-monitor",instance="10.0.0.1:9141",node="master-0"}'
+        values: '1+0x120'
+      - series: 'frrk8s_scrape_success{collector="bgp",job="frr-k8s-master-monitor",instance="10.0.0.2:9141",node="master-1"}'
+        values: '1+0x120'
+      - series: 'frrk8s_scrape_success{collector="bgp",job="frr-k8s-master-monitor",instance="10.0.0.3:9141",node="master-2"}'
+        values: '0+0x120'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: BGPVIPMetricsCollectorFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              alertname: BGPVIPMetricsCollectorFailed
+              job: frr-k8s-master-monitor
+              collector: bgp
+              node: master-2
+              instance: 10.0.0.3:9141
+            exp_annotations:
+              summary: The BGP VIP FRR metrics collector is failing on master-2
+              description: |
+                The frr-metrics collector on a control-plane companion pod cannot read or parse FRR state
+                (frrk8s_scrape_success{collector="bgp"} is 0). BGP VIP session-loss alerts cannot observe
+                session state while this telemetry is missing, so treat their silence as unknown, not as
+                recovery. Lost scrape targets are covered by TargetDown instead.
+              runbook_url: https://github.com/openshift/runbooks/blob/master/alerts/cluster-network-operator/BGPVIPMetricsCollectorFailed.md
+
+  # T10: peer REPLACED while every relevant series stays down - the hold
+  # must not inherit time from a different peer set. The expected
+  # inventory switches from 192.168.111.1 to 10.0.0.7 at t=20m, both
+  # peers' sessions are observed down throughout by healthy targets, and
+  # the expected-set identity changes with the inventory (revision A ->
+  # B). The old condition alone would stay true continuously and fire at
+  # 30m - only 10m after the set changed. With the identity label, the
+  # old alert resolves at the change and the new one starts its hold
+  # from zero: not firing at 31m, firing from ~51m with the new
+  # identity.
+  - interval: 1m
+    input_series:
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-0",peer="192.168.111.1",family="ipv4",revision="A"}'
+        values: '1x20 0+0x100'
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-1",peer="192.168.111.1",family="ipv4",revision="A"}'
+        values: '1x20 0+0x100'
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-2",peer="192.168.111.1",family="ipv4",revision="A"}'
+        values: '1x20 0+0x100'
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-0",peer="10.0.0.7",family="ipv4",revision="B"}'
+        values: '0x20 1+0x100'
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-1",peer="10.0.0.7",family="ipv4",revision="B"}'
+        values: '0x20 1+0x100'
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-2",peer="10.0.0.7",family="ipv4",revision="B"}'
+        values: '0x20 1+0x100'
+      # Both peers' sessions are observed down throughout by healthy
+      # targets - no unobserved window anywhere.
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.1:9141",peer="192.168.111.1",vrf="default",node="master-0"}'
+        values: '0+0x120'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.2:9141",peer="192.168.111.1",vrf="default",node="master-1"}'
+        values: '0+0x120'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.3:9141",peer="192.168.111.1",vrf="default",node="master-2"}'
+        values: '0+0x120'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.1:9141",peer="10.0.0.7",vrf="default",node="master-0"}'
+        values: '0+0x120'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.2:9141",peer="10.0.0.7",vrf="default",node="master-1"}'
+        values: '0+0x120'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.3:9141",peer="10.0.0.7",vrf="default",node="master-2"}'
+        values: '0+0x120'
+      - series: 'up{job="frr-k8s-master-monitor",instance="10.0.0.1:9141",node="master-0"}'
+        values: '1+0x120'
+      - series: 'up{job="frr-k8s-master-monitor",instance="10.0.0.2:9141",node="master-1"}'
+        values: '1+0x120'
+      - series: 'up{job="frr-k8s-master-monitor",instance="10.0.0.3:9141",node="master-2"}'
+        values: '1+0x120'
+      - series: 'frrk8s_scrape_success{collector="bgp",job="frr-k8s-master-monitor",instance="10.0.0.1:9141",node="master-0"}'
+        values: '1+0x120'
+      - series: 'frrk8s_scrape_success{collector="bgp",job="frr-k8s-master-monitor",instance="10.0.0.2:9141",node="master-1"}'
+        values: '1+0x120'
+      - series: 'frrk8s_scrape_success{collector="bgp",job="frr-k8s-master-monitor",instance="10.0.0.3:9141",node="master-2"}'
+        values: '1+0x120'
+    alert_rule_test:
+      # Without the set identity the condition stays true across the
+      # peer replacement and fires at 30m - only 10m after the set
+      # changed. The hold must restart with the new set.
+      - eval_time: 31m
+        alertname: BGPVIPSessionLoss
+        exp_alerts: []
+      # The new identity's hold started at t=21m: firing from ~51m.
+      - eval_time: 55m
+        alertname: BGPVIPSessionLoss
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              family: ipv4
+              revision: B
+              alertname: BGPVIPSessionLoss
+            exp_annotations:
+              summary: BGP VIP control-plane peering for address family ipv4 is down
+              description: |
+                Every BGP VIP session serving address family ipv4 has been observed
+                down (not Established) for the sustained window on every independently expected
+                control-plane node, by healthy companion scrape targets. This is an observed
+                peering symptom only: it does not claim to know which configuration revision FRR
+                applied, does not prove that a specific VIP stopped being advertised, that the
+                upstream router lost the route, or that clients lost reachability. A pair without
+                fresh telemetry is unknown, not down. If BGPVIPMetricsCollectorFailed or
+                TargetDown is firing, the session state is unknown rather than recovered.
+              runbook_url: https://github.com/openshift/runbooks/blob/master/alerts/cluster-network-operator/BGPVIPSessionLoss.md
+
+  # T11: cross-family isolation of the hold identity - both families are
+  # fully observed down from t=0; only the IPv4 expected set changes at
+  # t=20m (peer replaced, revision A -> B). The IPv6 set (revision C) is
+  # untouched: the IPv6 alert keeps its hold and fires at 30m, while the
+  # IPv4 alert restarts and fires from ~51m.
+  - interval: 1m
+    input_series:
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-0",peer="192.168.111.1",family="ipv4",revision="A"}'
+        values: '1x20 0+0x100'
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-1",peer="192.168.111.1",family="ipv4",revision="A"}'
+        values: '1x20 0+0x100'
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-2",peer="192.168.111.1",family="ipv4",revision="A"}'
+        values: '1x20 0+0x100'
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-0",peer="10.0.0.7",family="ipv4",revision="B"}'
+        values: '0x20 1+0x100'
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-1",peer="10.0.0.7",family="ipv4",revision="B"}'
+        values: '0x20 1+0x100'
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-2",peer="10.0.0.7",family="ipv4",revision="B"}'
+        values: '0x20 1+0x100'
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-0",peer="fd2e:6f44:5dd8:c956::1",family="ipv6",revision="C"}'
+        values: '1+0x120'
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-1",peer="fd2e:6f44:5dd8:c956::1",family="ipv6",revision="C"}'
+        values: '1+0x120'
+      - series: 'openshift_network_operator_bgp_vip_expected_sessions{node="master-2",peer="fd2e:6f44:5dd8:c956::1",family="ipv6",revision="C"}'
+        values: '1+0x120'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.1:9141",peer="192.168.111.1",vrf="default",node="master-0"}'
+        values: '0+0x120'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.2:9141",peer="192.168.111.1",vrf="default",node="master-1"}'
+        values: '0+0x120'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.3:9141",peer="192.168.111.1",vrf="default",node="master-2"}'
+        values: '0+0x120'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.1:9141",peer="10.0.0.7",vrf="default",node="master-0"}'
+        values: '0+0x120'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.2:9141",peer="10.0.0.7",vrf="default",node="master-1"}'
+        values: '0+0x120'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.3:9141",peer="10.0.0.7",vrf="default",node="master-2"}'
+        values: '0+0x120'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.1:9141",peer="fd2e:6f44:5dd8:c956::1",vrf="default",node="master-0"}'
+        values: '0+0x120'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.2:9141",peer="fd2e:6f44:5dd8:c956::1",vrf="default",node="master-1"}'
+        values: '0+0x120'
+      - series: 'frrk8s_bgp_session_up{job="frr-k8s-master-monitor",instance="10.0.0.3:9141",peer="fd2e:6f44:5dd8:c956::1",vrf="default",node="master-2"}'
+        values: '0+0x120'
+      - series: 'up{job="frr-k8s-master-monitor",instance="10.0.0.1:9141",node="master-0"}'
+        values: '1+0x120'
+      - series: 'up{job="frr-k8s-master-monitor",instance="10.0.0.2:9141",node="master-1"}'
+        values: '1+0x120'
+      - series: 'up{job="frr-k8s-master-monitor",instance="10.0.0.3:9141",node="master-2"}'
+        values: '1+0x120'
+      - series: 'frrk8s_scrape_success{collector="bgp",job="frr-k8s-master-monitor",instance="10.0.0.1:9141",node="master-0"}'
+        values: '1+0x120'
+      - series: 'frrk8s_scrape_success{collector="bgp",job="frr-k8s-master-monitor",instance="10.0.0.2:9141",node="master-1"}'
+        values: '1+0x120'
+      - series: 'frrk8s_scrape_success{collector="bgp",job="frr-k8s-master-monitor",instance="10.0.0.3:9141",node="master-2"}'
+        values: '1+0x120'
+    alert_rule_test:
+      # 31m: the IPv6 alert kept its hold (its set never changed) and
+      # fires; the IPv4 alert restarted at the set change and must NOT
+      # be firing yet.
+      - eval_time: 31m
+        alertname: BGPVIPSessionLoss
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              family: ipv6
+              revision: C
+              alertname: BGPVIPSessionLoss
+            exp_annotations:
+              summary: BGP VIP control-plane peering for address family ipv6 is down
+              description: |
+                Every BGP VIP session serving address family ipv6 has been observed
+                down (not Established) for the sustained window on every independently expected
+                control-plane node, by healthy companion scrape targets. This is an observed
+                peering symptom only: it does not claim to know which configuration revision FRR
+                applied, does not prove that a specific VIP stopped being advertised, that the
+                upstream router lost the route, or that clients lost reachability. A pair without
+                fresh telemetry is unknown, not down. If BGPVIPMetricsCollectorFailed or
+                TargetDown is firing, the session state is unknown rather than recovered.
+              runbook_url: https://github.com/openshift/runbooks/blob/master/alerts/cluster-network-operator/BGPVIPSessionLoss.md
+      # 55m: both families firing, IPv4 under its new identity.
+      - eval_time: 55m
+        alertname: BGPVIPSessionLoss
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              family: ipv4
+              revision: B
+              alertname: BGPVIPSessionLoss
+            exp_annotations:
+              summary: BGP VIP control-plane peering for address family ipv4 is down
+              description: |
+                Every BGP VIP session serving address family ipv4 has been observed
+                down (not Established) for the sustained window on every independently expected
+                control-plane node, by healthy companion scrape targets. This is an observed
+                peering symptom only: it does not claim to know which configuration revision FRR
+                applied, does not prove that a specific VIP stopped being advertised, that the
+                upstream router lost the route, or that clients lost reachability. A pair without
+                fresh telemetry is unknown, not down. If BGPVIPMetricsCollectorFailed or
+                TargetDown is firing, the session state is unknown rather than recovered.
+              runbook_url: https://github.com/openshift/runbooks/blob/master/alerts/cluster-network-operator/BGPVIPSessionLoss.md
+          - exp_labels:
+              severity: warning
+              family: ipv6
+              revision: C
+              alertname: BGPVIPSessionLoss
+            exp_annotations:
+              summary: BGP VIP control-plane peering for address family ipv6 is down
+              description: |
+                Every BGP VIP session serving address family ipv6 has been observed
+                down (not Established) for the sustained window on every independently expected
+                control-plane node, by healthy companion scrape targets. This is an observed
+                peering symptom only: it does not claim to know which configuration revision FRR
+                applied, does not prove that a specific VIP stopped being advertised, that the
+                upstream router lost the route, or that clients lost reachability. A pair without
+                fresh telemetry is unknown, not down. If BGPVIPMetricsCollectorFailed or
+                TargetDown is firing, the session state is unknown rather than recovered.
+              runbook_url: https://github.com/openshift/runbooks/blob/master/alerts/cluster-network-operator/BGPVIPSessionLoss.md

@@ -28,6 +28,20 @@ golangci-lint:
 	cd test && golangci-lint run --verbose --modules-download-mode=mod --timeout=5m0s ./...
 .PHONY: golangci-lint
 
+# Rule unit tests for the BGP VIP session-loss alert (OPNET-838). promtool
+# comes from https://github.com/prometheus/prometheus/releases. The fixture
+# pkg/network/testdata/bgp-vip-alerts/rules.prom.yml is generated from
+# bindata/network/frr-k8s/alert-rules.yaml by TestRenderBGPVIPAlertRuleGolden
+# (go test ./pkg/network -run TestRenderBGPVIPAlertRuleGolden -args -update-golden).
+test-bgp-vip-alerts:
+	@if command -v promtool >/dev/null 2>&1; then \
+		promtool check rules pkg/network/testdata/bgp-vip-alerts/rules.prom.yml && \
+		promtool test rules pkg/network/testdata/bgp-vip-alerts/rules_test.yml; \
+	else \
+		echo "promtool not found; skipping the BGP VIP alert rule tests"; \
+	fi
+.PHONY: test-bgp-vip-alerts
+
 install.tools:
 	curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/master/install.sh | bash -s -- -b ${GOPATH}/bin
 .PHONY: install.tools

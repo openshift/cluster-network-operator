@@ -911,7 +911,9 @@ func Test_renderAdditionalRoutingCapabilitiesBGPVIPManagement(t *testing.T) {
 
 	got, err := renderAdditionalRoutingCapabilities(operConf, fakeBootstrapResult(), manifestDir, bgpVIP)
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(got).To(HaveLen(29))
+	// 29 frr-k8s objects + the BGP VIP session-loss PrometheusRule
+	// (alert-rules.yaml), which renders only under BGP VIP management.
+	g.Expect(got).To(HaveLen(30))
 	affinity, found := daemonSetAffinity(got)
 	g.Expect(found).To(BeTrue())
 	terms, found, err := unstructured.NestedSlice(affinity, "nodeAffinity", "requiredDuringSchedulingIgnoredDuringExecution", "nodeSelectorTerms")
