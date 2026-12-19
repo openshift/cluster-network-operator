@@ -51,12 +51,22 @@ If the `networkObservability` section does not exist, it defaults to install unl
 When an install proceeds, CNO applies, in order:
 
 1. The OLM resources in `bindata/observability/07-observability-operator.yaml`:
-   a `netobserv-operator` `Namespace`, an `OperatorGroup`, and a `Subscription`
-   (`installPlanApproval: Automatic`, channel `stable`, from `redhat-operators`).
-   The namespace CNO creates is tagged with the
-   `network.operator.openshift.io/created-by-cno` annotation.
+   an `openshift-netobserv-operator` `Namespace`, an `OperatorGroup`, and a `Subscription`
+   (`installPlanApproval: Automatic`). The namespace CNO creates is tagged with
+   the `network.operator.openshift.io/created-by-cno` annotation. The catalog
+   and channel the `Subscription` resolves against are **temporarily defaulted
+   to the Network Observability CI build** rather than `redhat-operators` /
+   `stable`; see
+   [Testing against a Network Observability CI build](#testing-against-a-network-observability-ci-build).
 2. Once the operator has installed the `FlowCollector` CRD, the default
    `FlowCollector` named `cluster` is created from `bindata/observability/08-flowcollector.yaml`.
+   It sets `spec.namespace: openshift-netobserv`, the namespace NOO deploys the
+   Network Observability components (eBPF agent, flowlogs-pipeline, console plugin)
+   into. That field is immutable, so changing it means deleting and recreating the
+   `FlowCollector`.
+
+Both namespaces carry the `openshift-` prefix so they are recognized as
+platform namespaces rather than user workloads.
 
 After a successful install, whether by default or with `InstallAndEnable`, CNO is
 **hands off**. The condition latches terminal (`Installed`) and CNO stops managing
@@ -105,6 +115,7 @@ and, where relevant, why not. Reasons are grouped by lifecycle.
 | `NoAction` | Installation policy is set to NoAction so it will not install Network Observability. |
 | `SNO` | Single control-plane cluster. Network Observability will not be installed, even if control-plane nodes are added later. Set installationPolicy to InstallAndEnable to install it. |
 | `UpgradedCluster` | Cluster was upgraded; Network Observability is not enabled on upgrade. Set installationPolicy to InstallAndEnable to install it. |
+| `InvalidCatalogConfig` | Network Observability catalog configuration is invalid: `<reason>` (see [Testing against a Network Observability CI build](#testing-against-a-network-observability-ci-build)) |
 
 **In-progress** (`Status: False`; the install is underway):
 
@@ -173,9 +184,9 @@ re-evaluates from scratch on its next reconcile, exactly as if this were day 0.
 > CRD still present CNO will just record `PreExisting` again.
 
 1. **Uninstall what CNO installed.** Delete the `FlowCollector` CR, uninstall NOO
-   (its `Subscription`, `OperatorGroup`, and CSV in the `netobserv-operator`
+   (its `Subscription`, `OperatorGroup`, and CSV in the `openshift-netobserv-operator`
    namespace), and delete the `FlowCollector` CRD. Optionally delete the
-   `netobserv-operator` namespace. This step matters. If the `FlowCollector` CRD is
+   `openshift-netobserv-operator` namespace. This step matters. If the `FlowCollector` CRD is
    left in place, clearing the condition in step 2 makes CNO record `PreExisting`
    rather than reinstall. To be completely clean, delete the service accounts, roles,
    and role bindings that NOO creates. See the documentation on how to "Uninstall the
@@ -193,6 +204,96 @@ re-evaluates from scratch on its next reconcile, exactly as if this were day 0.
 Observability once, the only way to have it retry on a failure is to reset the
 status condition. Before you do this, make sure you remove the FlowCollector CRD
 first if it exists.
+
+## Testing against a Network Observability CI build
+
+> [!WARNING]
+> **The defaults are currently flipped to the CI build, and must be reverted
+> before release.** Out of the box CNO now creates a `netobserv-dev-catalog`
+> `CatalogSource` serving
+> `quay.io/netobserv/network-observability-operator-catalog:v0.0.0-sha-main`
+> and subscribes to its `latest` channel, rather than installing the released
+> operator from `redhat-operators`. That is an unsigned community build from a
+> rolling tag, rebuilt on every merge to netobserv `main`.
+>
+> To restore the shipped behavior, revert the `TEMPORARY -- DO NOT SHIP` block
+> in `pkg/controller/observability/observability_controller.go`, which sets
+> `defaultCatalogImage`, `defaultCatalogSource` and `defaultChannel`. There is
+> no runtime way to turn it off: with a catalog image defaulted, an unset and an
+> empty `NETOBSERV_CATALOG_IMAGE` cannot be told apart.
+
+Three environment variables on the CNO process control which catalog the
+`Subscription` resolves against.
+
+| Env var | Default (temporary) | Default (on revert) | Effect |
+| --- | --- | --- | --- |
+| `NETOBSERV_CATALOG_SOURCE` | `netobserv-dev-catalog` | `redhat-operators` | `Subscription` `spec.source` |
+| `NETOBSERV_SUBSCRIPTION_CHANNEL` | `latest` | `stable` | `Subscription` `spec.channel` |
+| `NETOBSERV_CATALOG_IMAGE` | `...-catalog:v0.0.0-sha-main` | *(empty)* | When non-empty, CNO also **creates** a `CatalogSource` named by `NETOBSERV_CATALOG_SOURCE` in `openshift-marketplace` serving this image, from `bindata/observability/06-catalog-source.yaml` |
+
+They are deliberately **not** declared on the CNO deployment in `manifests/`:
+they are a test knob, not supported configuration.
+
+A catalog image combined with a `NETOBSERV_CATALOG_SOURCE` naming one of the
+catalogs the cluster ships (`redhat-operators`, `certified-operators`,
+`community-operators`, `redhat-marketplace`) is rejected with the
+`InvalidCatalogConfig` condition: CNO would otherwise overwrite that catalog and
+break every other operator on the cluster.
+
+### What NetObserv CI publishes
+
+[`netobserv/network-observability-operator`](https://github.com/netobserv/network-observability-operator)
+pushes a catalog image on every merge and, for PRs labelled `ok-to-test`, per PR:
+
+| Build | Catalog image |
+| --- | --- |
+| Latest `main` | `quay.io/netobserv/network-observability-operator-catalog:v0.0.0-sha-main` |
+| A release branch | `...-catalog:v0.0.0-sha-release-1.11` |
+| A pull request | `...-catalog:v0.0.0-sha-<8-char-head-sha>` (expires after two weeks) |
+
+These bundles carry the channels **`latest`** and `community` — not `stable` —
+so `NETOBSERV_SUBSCRIPTION_CHANNEL` must be set as well. The OLM package name is
+`netobserv-operator` upstream and downstream alike, so `spec.name` is unchanged.
+
+So, to install the latest CI build from `main`:
+
+```bash
+NETOBSERV_CATALOG_IMAGE=quay.io/netobserv/network-observability-operator-catalog:v0.0.0-sha-main
+NETOBSERV_CATALOG_SOURCE=netobserv-dev-catalog
+NETOBSERV_SUBSCRIPTION_CHANNEL=latest
+```
+
+### Setting them
+
+Either way, CVO must stop reconciling the CNO deployment first, which
+`hack/overrides-patch.yaml` does.
+
+1. **Running CNO locally** (simplest). `hack/run-locally.sh` already applies that
+   patch, scales the in-cluster operator to zero, and execs the binary with
+   `env $(cat "${CLUSTER_DIR}/env.sh")`. Append the three variables to
+   `${CLUSTER_DIR}/env.sh`; nothing on the cluster changes.
+
+2. **In-cluster CNO.**
+
+   ```console
+   $ oc patch --type=json -p "$(cat hack/overrides-patch.yaml)" clusterversion version
+   $ oc set env deployment/network-operator -n openshift-network-operator \
+       NETOBSERV_CATALOG_IMAGE=quay.io/netobserv/network-observability-operator-catalog:v0.0.0-sha-main \
+       NETOBSERV_CATALOG_SOURCE=netobserv-dev-catalog \
+       NETOBSERV_SUBSCRIPTION_CHANNEL=latest
+   ```
+
+### Caveats
+
+- **Set them before the install happens.** CNO installs once and latches
+  `Installed`; changing the variables afterwards does nothing. To re-drive the
+  install, do the [factory reset](#resetting-the-install-state) first.
+- **The rolling `v0.0.0-sha-main` tag does not auto-upgrade.** Its CSV is always
+  named `netobserv-operator.v0.0.0-sha-main`, so even with `registryPoll: 1m` and
+  `installPlanApproval: Automatic`, OLM sees no version change when the image is
+  rebuilt. Delete the CSV to pick up a newer build, or pin a per-PR sha tag.
+- Rollback on install timeout deletes the `CatalogSource` only when CNO created
+  it, i.e. only when `NETOBSERV_CATALOG_IMAGE` is set.
 
 ## Notes and edge cases
 
