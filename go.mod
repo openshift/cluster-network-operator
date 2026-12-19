@@ -97,8 +97,8 @@ require (
 )
 
 require (
-	github.com/openshift/api v0.0.0-20261030121411-4ee683d000e5
-	github.com/openshift/client-go v0.0.0-20261027103500-48133ed95dad
+	github.com/openshift/api v0.0.0-20261212112708-0310bd2fdb3b
+	github.com/openshift/client-go v0.0.0-20261214180137-7b67c2ff1549
 	github.com/openshift/controller-runtime-common v0.0.0-20261008111711-8ec0dc844066
 	github.com/openshift/library-go v0.0.0-20261001144932-192662696fc7
 	github.com/openshift/machine-config-operator v0.0.1-0.20250724162154-ab14c8e2843b
@@ -160,3 +160,5 @@ require (
 	sigs.k8s.io/randfill v1.0.0 // indirect
 	sigs.k8s.io/structured-merge-diff/v6 v6.4.2 // indirect
 )
+
+replace github.com/openshift/api => github.com/bertinatto/api v0.0.0-20261214175858-a20e2fbefa82

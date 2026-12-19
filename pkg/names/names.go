@@ -138,6 +138,36 @@ const TrustedCABundleConfigMapNamespace = "openshift-config-managed"
 // determines whether or not to inject the combined ca certificate
 const TrustedCABundleConfigMapLabel = "config.openshift.io/inject-trusted-cabundle"
 
+// ProxyCredentialsSourceNamespace is the namespace of the admin-provided
+// proxy credentials Secret referenced by Proxy.spec.credentialsSecret.
+// Same as AdditionalTrustBundleConfigMapNamespace (openshift-config).
+const ProxyCredentialsSourceNamespace = AdditionalTrustBundleConfigMapNamespace
+
+// ProxyCredentialsSecretName is the name of the CNO-managed Secret that
+// publishes validated proxy URLs with credentials for platform consumers.
+const ProxyCredentialsSecretName = "proxy-credentials"
+
+// ProxyCredentialsSecretNamespace is the namespace of the managed
+// proxy-credentials Secret (openshift-config-managed).
+const ProxyCredentialsSecretNamespace = TrustedCABundleConfigMapNamespace
+
+// Keys in the admin-provided source Secret (openshift-config).
+const (
+	ProxyCredentialsSourceUsernameKey = "username"
+	ProxyCredentialsSourcePasswordKey = "password"
+)
+
+// Keys in the managed proxy-credentials Secret (openshift-config-managed).
+const (
+	ProxyCredentialsManagedHTTPProxyKey  = "httpProxy"
+	ProxyCredentialsManagedHTTPSProxyKey = "httpsProxy"
+	ProxyCredentialsManagedNoProxyKey    = "noProxy"
+)
+
+// ProxyCredentialsInvalidReason is the ClusterOperator Degraded reason used when
+// Proxy.spec.credentialsSecret validation fails.
+const ProxyCredentialsInvalidReason = "ProxyCredentialsInvalid"
+
 // SystemTrustBundle is the full path to the file containing
 // the system trust bundle.
 const SystemTrustBundle = "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem"
@@ -196,6 +226,15 @@ func TrustedCABundleConfigMap() types.NamespacedName {
 	return types.NamespacedName{
 		Namespace: TrustedCABundleConfigMapNamespace,
 		Name:      TrustedCABundleConfigMapName,
+	}
+}
+
+// ProxyCredentialsSecret returns the namespaced name of the managed
+// openshift-config-managed/proxy-credentials Secret.
+func ProxyCredentialsSecret() types.NamespacedName {
+	return types.NamespacedName{
+		Namespace: ProxyCredentialsSecretNamespace,
+		Name:      ProxyCredentialsSecretName,
 	}
 }
 
