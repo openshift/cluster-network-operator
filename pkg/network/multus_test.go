@@ -8,7 +8,9 @@ import (
 
 	. "github.com/onsi/gomega"
 	"github.com/openshift/cluster-network-operator/pkg/render"
+	rbacv1 "k8s.io/api/rbac/v1"
 	uns "k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 )
 
 var MultusConfig = operv1.Network{
@@ -55,7 +57,15 @@ func TestRenderMultus(t *testing.T) {
 	g.Expect(objs).To(ContainElement(HaveKubernetesID("ServiceAccount", "openshift-multus", "multus-ancillary-tools")))
 	g.Expect(objs).To(ContainElement(HaveKubernetesID("ClusterRole", "", "multus-ancillary-tools")))
 	g.Expect(objs).To(ContainElement(HaveKubernetesID("ClusterRoleBinding", "", "multus-ancillary-tools")))
-	g.Expect(objs).To(ContainElement(HaveKubernetesID("ClusterRole", "", "multus")))
+	var multusRole *uns.Unstructured
+	g.Expect(objs).To(ContainElement(HaveKubernetesID("ClusterRole", "", "multus"), &multusRole))
+	var role rbacv1.ClusterRole
+	g.Expect(runtime.DefaultUnstructuredConverter.FromUnstructured(multusRole.Object, &role)).To(Succeed())
+	g.Expect(role.Rules).To(ContainElement(rbacv1.PolicyRule{
+		APIGroups: []string{"resource.k8s.io"},
+		Resources: []string{"resourceclaims", "resourceclaims/status", "resourceslices"},
+		Verbs:     []string{"get", "list"},
+	}))
 	g.Expect(objs).To(ContainElement(HaveKubernetesID("DaemonSet", "openshift-multus", "multus")))
 	g.Expect(objs).To(ContainElement(HaveKubernetesID("NetworkPolicy", "openshift-multus", "default-deny")))
 }
