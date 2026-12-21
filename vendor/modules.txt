@@ -389,7 +389,7 @@ github.com/openshift/client-go/operatorcontrolplane/listers/operatorcontrolplane
 # github.com/openshift/controller-runtime-common v0.0.0-20261008111711-8ec0dc844066
 ## explicit; go 1.26.0
 github.com/openshift/controller-runtime-common/pkg/tls
-# github.com/openshift/library-go v0.0.0-20261001144932-192662696fc7
+# github.com/openshift/library-go v0.0.0-20261023110741-4d8048669d74
 ## explicit; go 1.26.0
 github.com/openshift/library-go/pkg/apiserver/jsonpatch
 github.com/openshift/library-go/pkg/authorization/hardcodedauthorizer
