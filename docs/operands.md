@@ -105,6 +105,10 @@ CNI plugin binaries onto each node. Currently this is:
 
 (SR-IOV is not configured from CNO; it has its own operator.)
 
+For a network attachment that uses Dynamic Resource Allocation (DRA), Multus reads
+the pod's ResourceClaim and lists ResourceSlices to find the allocated device.
+CNO grants these permissions through the `multus` ClusterRole.
+
 The daemonset does not do anything after init time, but needs to keep
 running because there is no concept of an "`initContainer`-only" pod.
 
