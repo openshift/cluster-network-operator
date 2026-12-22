@@ -3,6 +3,7 @@ kind: FlowCollector
 metadata:
   name: cluster
 spec:
+  namespace: openshift-netobserv
   agent:
     ebpf:
       features:
