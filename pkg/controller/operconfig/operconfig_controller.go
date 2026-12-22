@@ -519,6 +519,15 @@ func (r *ReconcileOperConfig) Reconcile(ctx context.Context, request reconcile.R
 		Name:     "openshift-cloud-network-config-controller",
 	})
 
+	// Standalone only: HyperShift (CPO/HCCO) owns the guest proxy-credentials Secret.
+	if !hcpCfg.Enabled {
+		relatedObjects = append(relatedObjects, configv1.ObjectReference{
+			Resource:  "secrets",
+			Namespace: names.ProxyCredentialsSecretNamespace,
+			Name:      names.ProxyCredentialsSecretName,
+		})
+	}
+
 	r.status.SetRelatedObjects(relatedObjects)
 	r.status.SetRelatedClusterObjects(relatedClusterObjects)
 	err = r.status.SetMachineConfigs(ctx, renderedMachineConfigs)

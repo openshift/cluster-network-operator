@@ -36,7 +36,8 @@ const (
 )
 
 // ValidateProxyConfig ensures that httpProxy, httpsProxy and
-// noProxy fields of proxyConfig are valid.
+// noProxy fields of proxyConfig are valid. When credentialsSecret is set,
+// the Secret is validated and readiness probes use the Secret credentials.
 func (r *ReconcileProxyConfig) ValidateProxyConfig(ctx context.Context, proxyConfig *configv1.ProxySpec) error {
 	if !isSpecHTTPProxySet(proxyConfig) && !isSpecHTTPSProxySet(proxyConfig) {
 		return fmt.Errorf("httpProxy or httpsProxy must be set when using proxy")
@@ -75,6 +76,11 @@ func (r *ReconcileProxyConfig) ValidateProxyConfig(ctx context.Context, proxyCon
 		}
 	}
 
+	resolved, err := r.resolveProxyCredentials(ctx, proxyConfig)
+	if err != nil {
+		return err
+	}
+
 	if isSpecReadinessEndpointsSet(proxyConfig) {
 		for _, endpoint := range proxyConfig.ReadinessEndpoints {
 			scheme, err := validation.URI(endpoint)
@@ -104,14 +110,18 @@ func (r *ReconcileProxyConfig) ValidateProxyConfig(ctx context.Context, proxyCon
 			if err != nil {
 				return fmt.Errorf("failed to merge system and trustedCA trust bundles: %w", err)
 			}
+			var probeProxy string
 			if scheme == schemeHTTPS && isSpecHTTPSProxySet(proxyConfig) {
-				if err := validateReadinessEndpoint(ctx, trustBundle, proxyConfig.HTTPSProxy, endpoint); err != nil {
-					return fmt.Errorf("readinessEndpoint probe failed for endpoint '%s': %w", endpoint, err)
-				}
+				probeProxy = resolved.httpsProxy
 			} else {
-				if err := validateReadinessEndpoint(ctx, trustBundle, proxyConfig.HTTPProxy, endpoint); err != nil {
-					return fmt.Errorf("readinessEndpoint probe failed for endpoint '%s': %w", endpoint, err)
+				probeProxy = resolved.httpProxy
+			}
+			if err := validateReadinessEndpoint(ctx, trustBundle, probeProxy, endpoint); err != nil {
+				if resolved.secretMode {
+					return newProxyCredentialsError(proxyConfig.CredentialsSecret.Name,
+						fmt.Sprintf("readinessEndpoint probe failed for endpoint '%s': %v", endpoint, err))
 				}
+				return fmt.Errorf("readinessEndpoint probe failed for endpoint '%s': %w", endpoint, err)
 			}
 		}
 	}
@@ -187,12 +197,28 @@ func (r *ReconcileProxyConfig) validateSystemTrustBundle(trustBundle string) ([]
 	return bundleData, nil
 }
 
+// redactProxyURL returns a proxy URL string safe for logs and errors.
+// Userinfo is redacted when the URL parses; otherwise a placeholder is used
+// so unparseable input cannot leak credentials into messages.
+func redactProxyURL(proxy string) string {
+	u, err := url.Parse(proxy)
+	if err != nil || u.Host == "" && u.Scheme == "" {
+		// url.Parse rarely fails; still avoid echoing raw input that may
+		// contain userinfo-like substrings.
+		if strings.Contains(proxy, "@") {
+			return "<redacted-proxy-url>"
+		}
+		return proxy
+	}
+	return u.Redacted()
+}
+
 // validateReadinessEndpoint validates endpoint using proxy. If caBundle
 // is not nil, TLS is used for the probe with caBundle as the cert pool.
 func validateReadinessEndpoint(ctx context.Context, caBundle []*x509.Certificate, proxy, endpoint string) error {
 	proxyURL, err := url.Parse(proxy)
 	if err != nil {
-		return fmt.Errorf("failed to parse proxy url '%s': %w", proxy, err)
+		return fmt.Errorf("failed to parse proxy url '%s': %w", redactProxyURL(proxy), err)
 	}
 
 	endpointURL, err := url.Parse(endpoint)
@@ -271,13 +297,13 @@ func runReadinessProbe(ctx context.Context, caBundle []*x509.Certificate, proxyU
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
 	if err != nil {
 		return fmt.Errorf("failed to create request for '%s' using proxy '%s': %w", endpoint.String(),
-			proxyURL.String(), err)
+			proxyURL.Redacted(), err)
 	}
 
 	resp, err := client.Do(request)
 	if err != nil {
 		return fmt.Errorf("endpoint probe failed for endpoint '%s' using proxy '%s': %w",
-			endpoint.String(), proxyURL.String(), err)
+			endpoint.String(), proxyURL.Redacted(), err)
 	}
 	defer resp.Body.Close()
 
@@ -286,5 +312,5 @@ func runReadinessProbe(ctx context.Context, caBundle []*x509.Certificate, proxyU
 	}
 
 	return fmt.Errorf("endpoint probe failed with statuscode '%d' for endpoint '%s' using proxy '%s' ",
-		resp.StatusCode, endpoint.String(), proxyURL.String())
+		resp.StatusCode, endpoint.String(), proxyURL.Redacted())
 }

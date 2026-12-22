@@ -241,7 +241,7 @@ github.com/onsi/gomega/matchers/support/goraph/edge
 github.com/onsi/gomega/matchers/support/goraph/node
 github.com/onsi/gomega/matchers/support/goraph/util
 github.com/onsi/gomega/types
-# github.com/openshift/api v0.0.0-20261030121411-4ee683d000e5
+# github.com/openshift/api v0.0.0-20261212112708-0310bd2fdb3b => github.com/bertinatto/api v0.0.0-20261214175858-a20e2fbefa82
 ## explicit; go 1.26.0
 github.com/openshift/api
 github.com/openshift/api/annotations
@@ -310,6 +310,8 @@ github.com/openshift/api/operatorcontrolplane/v1alpha1/zz_generated.crd-manifest
 github.com/openshift/api/osin
 github.com/openshift/api/osin/v1
 github.com/openshift/api/pkg/serialization
+github.com/openshift/api/pki
+github.com/openshift/api/pki/v1
 github.com/openshift/api/project
 github.com/openshift/api/project/v1
 github.com/openshift/api/quota
@@ -338,7 +340,7 @@ github.com/openshift/build-machinery-go/make/targets/golang
 github.com/openshift/build-machinery-go/make/targets/openshift
 github.com/openshift/build-machinery-go/make/targets/openshift/operator
 github.com/openshift/build-machinery-go/scripts
-# github.com/openshift/client-go v0.0.0-20261027103500-48133ed95dad
+# github.com/openshift/client-go v0.0.0-20261214180137-7b67c2ff1549
 ## explicit; go 1.26.0
 github.com/openshift/client-go/config/applyconfigurations/config/v1
 github.com/openshift/client-go/config/applyconfigurations/config/v1alpha1
@@ -1810,3 +1812,4 @@ sigs.k8s.io/structured-merge-diff/v6/value
 # sigs.k8s.io/yaml v1.6.0
 ## explicit; go 1.22
 sigs.k8s.io/yaml
+# github.com/openshift/api => github.com/bertinatto/api v0.0.0-20261214175858-a20e2fbefa82
