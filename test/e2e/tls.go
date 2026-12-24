@@ -1,4 +1,4 @@
-package ote
+package e2e
 
 import (
 	"context"
@@ -31,7 +31,7 @@ const (
 	APIServerOperatorTimeout  = 10 * time.Minute
 )
 
-var _ = Describe("[sig-network] TLS Profile Compliance", func() {
+var _ = Describe("TLS Profile Compliance", func() {
 	t := newTLSTestContext()
 
 	It("should verify TLS compliance across profiles and group preferences [Timeout:600m]",
