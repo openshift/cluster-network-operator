@@ -60,4 +60,10 @@ type ClusterClient interface {
 	HostPort() (string, string)
 
 	AddCustomInformer(inf cache.SharedInformer)
+
+	// AddCustomInformerWithoutSyncBarrier registers an informer under the
+	// client lifecycle without the startup cache sync barrier: for
+	// informers whose resources may not exist yet when the operator
+	// starts (CRDs the operator itself renders).
+	AddCustomInformerWithoutSyncBarrier(inf cache.SharedInformer)
 }

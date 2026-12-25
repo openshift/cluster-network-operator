@@ -8,6 +8,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta/testrestmapper"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	fakedynamic "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes"
@@ -15,7 +16,6 @@ import (
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/cache"
-	"k8s.io/klog/v2"
 
 	configv1 "github.com/openshift/api/config/v1"
 	cnoclient "github.com/openshift/cluster-network-operator/pkg/client"
@@ -36,6 +36,12 @@ type FakeClusterClient struct {
 	// dynclient is an untyped, uncached client for making direct requests
 	// against the apiserver.
 	dynclient dynamic.Interface
+
+	// addedInformers / addedNoSyncBarrierInformers record informer
+	// registrations so tests can assert which lifecycle each informer
+	// joined.
+	addedInformers              []cache.SharedInformer
+	addedNoSyncBarrierInformers []cache.SharedInformer
 
 	// kClient is an fake kubernetes client for kubernetes objects
 	kClient kubernetes.Interface
@@ -80,6 +86,14 @@ func isOpenShiftObject(obj crclient.Object) bool {
 	return false
 }
 
+// frrK8sListKinds registers the frr-k8s CRD list kinds with the fake
+// dynamic client so informers can LIST the resources CNO renders
+// (frrnodestates, frrconfigurations).
+var frrK8sListKinds = map[schema.GroupVersionResource]string{
+	{Group: "frrk8s.metallb.io", Version: "v1beta1", Resource: "frrnodestates"}:     "FRRNodeStateList",
+	{Group: "frrk8s.metallb.io", Version: "v1beta1", Resource: "frrconfigurations"}: "FRRConfigurationList",
+}
+
 // NewFakeClient creates a fake client with a backing store that contains the given objects.
 //
 // Note that, due to limitations in the test infrastructure, each client has an independent store.
@@ -103,7 +117,7 @@ func NewFakeClient(objs ...crclient.Object) cnoclient.Client {
 	proxy := &configv1.Proxy{ObjectMeta: metav1.ObjectMeta{Name: ""}}
 	fc := FakeClusterClient{
 		kClient:      faketyped.NewClientset(ooTyped...),
-		dynclient:    fakedynamic.NewSimpleDynamicClient(scheme.Scheme, oo...),
+		dynclient:    fakedynamic.NewSimpleDynamicClientWithCustomListKinds(scheme.Scheme, frrK8sListKinds, oo...),
 		crclient:     crfake.NewClientBuilder().WithStatusSubresource(co, proxy).WithObjects(objs...).Build(),
 		osOperClient: osoperfakeclient.NewClientset(),
 	}
@@ -112,7 +126,7 @@ func NewFakeClient(objs ...crclient.Object) cnoclient.Client {
 	// This represents a separate cluster, so it starts empty
 	managementClient := FakeClusterClient{
 		kClient:      faketyped.NewClientset(),
-		dynclient:    fakedynamic.NewSimpleDynamicClient(scheme.Scheme),
+		dynclient:    fakedynamic.NewSimpleDynamicClientWithCustomListKinds(scheme.Scheme, frrK8sListKinds),
 		crclient:     crfake.NewClientBuilder().WithStatusSubresource(co).Build(),
 		osOperClient: osoperfakeclient.NewClientset(),
 	}
@@ -160,6 +174,24 @@ func (fc *FakeClusterClient) HostPort() (string, string) {
 	return "testing", "9999"
 }
 
-func (fc *FakeClusterClient) AddCustomInformer(_ cache.SharedInformer) {
-	klog.Warningf("the fake Kubernetes client doesn't support informers!")
+func (fc *FakeClusterClient) AddCustomInformer(inf cache.SharedInformer) {
+	fc.addedInformers = append(fc.addedInformers, inf)
+}
+
+// AddCustomInformerWithoutSyncBarrier records out-of-band informer
+// registrations so tests can assert which barrier an informer joined.
+func (fc *FakeClusterClient) AddCustomInformerWithoutSyncBarrier(inf cache.SharedInformer) {
+	fc.addedNoSyncBarrierInformers = append(fc.addedNoSyncBarrierInformers, inf)
+}
+
+// AddedInformers returns the informers registered with the startup sync
+// barrier.
+func (fc *FakeClusterClient) AddedInformers() []cache.SharedInformer {
+	return fc.addedInformers
+}
+
+// AddedNoSyncBarrierInformers returns the informers registered outside
+// the startup sync barrier.
+func (fc *FakeClusterClient) AddedNoSyncBarrierInformers() []cache.SharedInformer {
+	return fc.addedNoSyncBarrierInformers
 }
