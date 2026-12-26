@@ -1,0 +1,13 @@
+apiVersion: operators.coreos.com/v1alpha1
+kind: CatalogSource
+metadata:
+  name: {{ .NetObservCatalogSource }}
+  namespace: openshift-marketplace
+spec:
+  sourceType: grpc
+  image: {{ .NetObservCatalogImage }}
+  displayName: Network Observability development catalog
+  publisher: cluster-network-operator
+  updateStrategy:
+    registryPoll:
+      interval: 1m
