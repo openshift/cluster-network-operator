@@ -56,6 +56,8 @@ spec:
               topologyKey: kubernetes.io/hostname
             weight: 90
 {{- end }}
+      # Own both fields so an older template can clear the reference before the account is pruned.
+      serviceAccountName: networking-console-plugin
       serviceAccount: networking-console-plugin
       automountServiceAccountToken: false
       containers:
